@@ -1,5 +1,33 @@
 # Änderungen
 
+## 0.5.0
+**Wichtig für Nutzer von 0.2–0.4:** Bitte diese Version einmalig manuell herunterladen (ZIP entpacken).
+Der Updater dieser alten Versionen hatte einen Fehler (siehe unten) und bricht bei 0.5.0 bewusst ab.
+
+Fehlerbehebungen
+- Updater: konnte beim Aktualisieren fremde Dateien im Programmordner löschen (z. B. wenn das ZIP direkt in
+  „Downloads“ entpackt wurde). Kopiert jetzt nur noch, löscht nie; das ZIP enthält einen Ordner „SchwarzWerk“.
+- Ergebnis einer abgebrochenen Analyse konnte in einem neu geöffneten Dokument landen.
+- Oberfläche fror beim ersten Analysieren kurz ein (Sprachmodell wurde im Vordergrund geladen).
+- Handy-Fotos mit EXIF-Drehung lagen quer und wurden nicht erkannt.
+
+Datenschutz
+- Word: auch Textfelder, Fuß-/Endnoten, Kommentare, Hyperlink-Ziele (mailto:) und Autorennamen
+  (Kommentare, Änderungsverfolgung) werden geschwärzt bzw. entfernt.
+- PDF: Kommentare/Notizen, Formularfeld-Inhalte, Lesezeichen, Links und Dateianhänge werden bereinigt.
+
+Texterkennung
+- Bildaufbereitung: Schatten/ungleichmäßige Ausleuchtung ausgleichen, Kontrast, Rauschminderung,
+  automatisches Begradigen schiefer Seiten, Auflösung passend zum Scan (300–450 dpi).
+- Seiten mit gedruckter Kopfzeile + gescanntem Inhalt werden jetzt erkannt.
+- Silbentrennung am Zeilenende („Muster-“ / „mann“) wird zusammengeführt und beide Teile geschwärzt.
+- Typische OCR-Verwechsler in Nummern (O/0, l/1, S/5 …) bei Telefon, IBAN, Datum, PLZ.
+- Mehrere Scan-Seiten werden parallel erkannt (Messung: 6 Seiten 33,6 s → 12,7 s).
+
+Leistung
+- Hervorheben beim Überfahren färbt Balken nur noch um statt sie neu zu erzeugen.
+- Textausschnitte und Zählungen der Trefferliste werden zwischengespeichert; schnellere Fundstellensuche.
+
 ## 0.4.0 (14.12.2026)
 - Neues Design im Windows-11-Stil, hell/dunkel (folgt Windows), eigenes App-Icon.
 - Startbildschirm mit Drop-Zone und „Zuletzt geöffnet“; Schrittanzeige Öffnen › Prüfen › Speichern.

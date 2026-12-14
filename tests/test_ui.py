@@ -79,3 +79,18 @@ def test_cancel_analysis(tmp_path):
     d.save(tmp_path / "m.pdf")
     with pytest.raises(pdf.AnalysisCancelled):
         pdf.analyze(str(tmp_path / "m.pdf"), progress=lambda i, n: i < 2)
+
+
+def test_stale_analysis_is_ignored(win):
+    """Ergebnis einer abgebrochenen/alten Analyse darf das aktuelle Dokument nicht überschreiben."""
+    current = win.doc
+    win.reanalyze()
+    old = win.worker
+    win.reanalyze()  # alte Analyse wird abgelöst
+    assert win.worker is not old
+    old.done.emit(object(), [])
+    QApplication.processEvents()
+    assert win.doc is current
+    for w in (old, win.worker):
+        w.wait(30000)
+    QApplication.processEvents()

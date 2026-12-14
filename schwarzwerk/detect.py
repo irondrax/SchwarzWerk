@@ -1,7 +1,9 @@
 """Erkennung personenbezogener Daten (Regex + optional lokales spaCy-Modell)."""
 from __future__ import annotations
 
+import importlib.util
 import re
+import threading
 from dataclasses import dataclass
 
 CATEGORIES = {
@@ -75,14 +77,21 @@ class Finding:
 
 _nlp = None
 _nlp_failed = False
+_nlp_lock = threading.Lock()
+MODELS = ("de_core_news_lg", "de_core_news_md", "de_core_news_sm")
 
 
 def _load_nlp():
+    with _nlp_lock:
+        return _load_nlp_locked()
+
+
+def _load_nlp_locked():
     global _nlp, _nlp_failed
     if _nlp is None and not _nlp_failed:
         try:
             import spacy
-            for name in ("de_core_news_lg", "de_core_news_md", "de_core_news_sm"):
+            for name in MODELS:
                 try:
                     _nlp = spacy.load(name, disable=["parser", "lemmatizer", "tagger", "morphologizer", "attribute_ruler"])
                     break
@@ -96,7 +105,39 @@ def _load_nlp():
 
 
 def nlp_available() -> bool:
-    return _load_nlp() is not None
+    """Schnell und ohne das Modell zu laden (kein Einfrieren der Oberfläche)."""
+    if _nlp is not None:
+        return True
+    if _nlp_failed:
+        return False
+    try:
+        return any(importlib.util.find_spec(m) is not None for m in MODELS)
+    except Exception:
+        return False
+
+
+def preload() -> None:
+    """Sprachmodell im Hintergrund laden, damit die erste Analyse nicht wartet."""
+    threading.Thread(target=_load_nlp, daemon=True, name="nlp-preload").start()
+
+
+DIGIT_CATS = {"TELEFON", "IBAN", "DATUM", "ORT", "STEUER"}
+_OCR_DIGITS = str.maketrans({"O": "0", "o": "0", "D": "0", "Q": "0", "I": "1", "l": "1", "|": "1", "i": "1",
+                             "S": "5", "s": "5", "B": "8", "Z": "2", "z": "2", "G": "6", "g": "9"})
+_NUMLIKE = re.compile(r"[0-9OoDQIl|iSsBZzGg+/.()-]{4,}")
+
+
+def ocr_digit_fix(text: str) -> str:
+    """Typische OCR-Verwechsler in Zahlenfolgen korrigieren (O->0, l->1, S->5 …), gleiche Länge.
+    Nur in Zeichenfolgen, die überwiegend aus Ziffern bestehen – normale Wörter bleiben unverändert."""
+    def fix(m):
+        t = m.group()
+        digits = sum(c.isdigit() for c in t)
+        letters = sum(c.isalpha() for c in t)
+        if digits >= 3 and letters <= max(1, digits // 3):
+            return t.translate(_OCR_DIGITS)
+        return t
+    return _NUMLIKE.sub(fix, text)
 
 
 def _plausible_entity(val: str) -> bool:
@@ -118,14 +159,21 @@ def _plausible_entity(val: str) -> bool:
 def detect(text: str, use_ner: bool = True, include_org: bool = True,
            extra_terms: list[str] | None = None) -> list[Finding]:
     found: list[Finding] = []
+    fixed = ocr_digit_fix(text)
     for cat, pat in PATTERNS:
-        for m in pat.finditer(text):
-            val = m.group().strip(" .,;:-/")
-            if cat == "TELEFON" and sum(c.isdigit() for c in val) < 6:
+        src = fixed if cat in DIGIT_CATS else text
+        for m in pat.finditer(src):
+            raw = m.group()
+            lead = len(raw) - len(raw.lstrip(" .,;:-/"))
+            start = m.start() + lead
+            val = text[start:m.end()].rstrip(" .,;:-/")  # Originaltext melden (so steht es im Dokument)
+            norm_val = src[start:start + len(val)]
+            if cat == "TELEFON" and sum(c.isdigit() for c in norm_val) < 6:
                 continue
-            if cat == "STEUER" and not any(c.isdigit() for c in val):
+            if cat == "STEUER" and not any(c.isdigit() for c in norm_val):
                 continue
-            found.append(Finding(val, cat, m.start(), m.start() + len(val)))
+            if val:
+                found.append(Finding(val, cat, start, start + len(val)))
 
     if use_ner and (nlp := _load_nlp()) is not None:
         for chunk_start in range(0, len(text), 100_000):

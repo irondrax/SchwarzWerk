@@ -1,3 +1,5 @@
+import os
+
 import docx
 import pymupdf as fitz
 import pytest
@@ -163,3 +165,106 @@ def test_groups():
     assert detect.group_of("ORT") == "Adresse"
     assert detect.group_of("IBAN") == "Sonstiges"
     assert detect.group_of("MANUELL") is None
+
+
+def test_docx_hidden_places(tmp_path):
+    """Textfeld, Hyperlink (Text + mailto-Ziel) und Kommentar dürfen nichts durchlassen."""
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+
+    d = docx.Document()
+    p = d.add_paragraph("Kontakt: ")
+    rid = p.part.relate_to("mailto:max.mustermann@example.de", RT.HYPERLINK, is_external=True)
+    p._p.append(parse_xml(f'<w:hyperlink {nsdecls("w", "r")} r:id="{rid}"><w:r><w:t>max.mustermann@example.de'
+                          '</w:t></w:r></w:hyperlink>'))
+    box = parse_xml(
+        f'<w:r {nsdecls("w")} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+        '<mc:AlternateContent><mc:Fallback><w:pict>'
+        '<v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox><w:txbxContent>'
+        '<w:p><w:r><w:t>Textfeld: Max Mustermann</w:t></w:r></w:p>'
+        '</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>')
+    d.add_paragraph("Anlage")._p.append(box)
+    para = d.add_paragraph("Bemerkung")
+    d.add_comment(para.runs, text="Rückruf an Max Mustermann", author="Max Mustermann")
+    src, dst = tmp_path / "a.docx", tmp_path / "b.docx"
+    d.save(src)
+    text = engine.extract_text(str(src))
+    assert "Textfeld: Max Mustermann" in text and "Rückruf an Max Mustermann" in text
+    engine.redact(str(src), str(dst), ["Max Mustermann", "max.mustermann@example.de"])
+    import zipfile
+    with zipfile.ZipFile(dst) as z:
+        blob = " ".join(z.read(n).decode("utf-8", "ignore") for n in z.namelist() if n.endswith((".xml", ".rels")))
+    assert "max.mustermann@example.de" not in blob and "Max Mustermann" not in blob
+
+
+def test_pdf_hidden_content(tmp_path):
+    """Kommentare, Formularfelder, Lesezeichen und Anhänge dürfen keine Daten behalten."""
+    from schwarzwerk import pdf
+    src, dst = tmp_path / "a.pdf", tmp_path / "b.pdf"
+    d = fitz.open()
+    p = d.new_page()
+    p.insert_text((50, 72), "Akte Max Mustermann", fontsize=12)
+    p.add_text_annot((300, 72), "Rückruf Max Mustermann").set_info(title="Erika Beispiel")
+    w = fitz.Widget()
+    w.field_name, w.field_type = "name", fitz.PDF_WIDGET_TYPE_TEXT
+    w.rect, w.field_value = fitz.Rect(50, 100, 250, 120), "Max Mustermann"
+    p.add_widget(w)
+    p.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(50, 130, 200, 145),
+                   "uri": "mailto:max.mustermann@example.de"})
+    d.set_toc([[1, "Bericht Max Mustermann", 1]])
+    d.embfile_add("kontakt.txt", b"Max Mustermann, 0171 9876543")
+    d.save(src)
+    an = pdf.analyze(str(src))
+    an.redact(str(dst), ["Max Mustermann", "max.mustermann@example.de"])
+    assert an.cleanup
+    raw = open(dst, "rb").read()
+    with fitz.open(dst) as out:
+        assert "Mustermann" not in out[0].get_text()
+        assert not list(out[0].annots())
+        assert all("Mustermann" not in str(x.field_value) for x in out[0].widgets())
+        assert all("mustermann" not in (lk.get("uri") or "") for lk in out[0].get_links())
+        assert all("Mustermann" not in e[1] for e in out.get_toc())
+        assert out.embfile_count() == 0
+    assert b"Erika Beispiel" not in raw
+
+
+def _jpeg_with_orientation(path, orientation=6):
+    """JPEG mit EXIF-Drehung erzeugen (wie ein hochkant fotografiertes Handy-Bild)."""
+    import struct
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtGui import QColor, QFont, QImage, QPainter
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    img = QImage(900, 500, QImage.Format_RGB32)
+    img.fill(QColor("white"))
+    pt = QPainter(img)
+    pt.setFont(QFont("DejaVu Sans", 28))
+    pt.setPen(QColor("black"))
+    pt.drawText(40, 120, "Herr Max Mustermann")
+    pt.drawText(40, 200, "Telefon 0171 9876543")
+    pt.end()
+    # Bild um 90° gegen den Uhrzeigersinn gedreht speichern, EXIF sagt "um 90° drehen"
+    from PySide6.QtGui import QTransform
+    img = img.transformed(QTransform().rotate(-90))
+    buf = QBuffer()
+    buf.open(QIODevice.WriteOnly)
+    img.save(buf, "JPG", 95)
+    jpg = bytes(buf.data())
+    ifd = struct.pack(">HHHLHH", 1, 0x0112, 3, 1, orientation, 0) + b"\0\0\0\0"
+    tiff = b"MM\0*" + struct.pack(">L", 8) + ifd
+    app1 = b"Exif\0\0" + tiff
+    seg = b"\xff\xe1" + struct.pack(">H", len(app1) + 2) + app1
+    open(path, "wb").write(jpg[:2] + seg + jpg[2:])
+
+
+def test_exif_rotated_photo(tmp_path):
+    pytest.importorskip("PySide6.QtGui")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from schwarzwerk import pdf
+    f = tmp_path / "foto.jpg"
+    _jpeg_with_orientation(f)
+    with pdf.open_doc(str(f)) as d:
+        assert d[0].rect.width > d[0].rect.height  # aufrecht (Querformat wie das Original)
+    text = pdf.analyze(str(f)).text
+    assert "Mustermann" in text

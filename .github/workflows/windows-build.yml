@@ -33,7 +33,7 @@ jobs:
       - name: ZIP
         shell: pwsh
         run: |
-          Compress-Archive -Path dist\SchwarzWerk\* -DestinationPath SchwarzWerk-Windows.zip
+          Compress-Archive -Path dist\SchwarzWerk -DestinationPath SchwarzWerk-Windows.zip
           (Get-FileHash SchwarzWerk-Windows.zip -Algorithm SHA256).Hash.ToLower() + "  SchwarzWerk-Windows.zip" | Out-File -Encoding ascii SchwarzWerk-Windows.zip.sha256
       - uses: actions/upload-artifact@v4
         with:

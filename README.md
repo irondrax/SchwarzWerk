@@ -43,6 +43,9 @@ nichts verlässt den PC); sonst erscheint eine Textansicht.
 werden direkt **in den Bildpixeln** geschwärzt – darunter bleibt nichts erhalten. Bilddateien werden als PDF gespeichert.
 Bei gemischten Seiten (Text + eingescannte Bereiche) die Option „Texterkennung (OCR) erzwingen“ aktivieren.
 
+Vor der Texterkennung wird jede Scan-Seite aufbereitet (Schatten ausgleichen, Kontrast, Rauschen mindern,
+schiefe Seiten begradigen); mehrere Seiten werden parallel erkannt. Messung mit `python tools/ocr_benchmark.py`.
+
 > Tipp für gute OCR-Ergebnisse: mit mindestens 300 dpi scannen. Handschrift wird nicht zuverlässig erkannt.
 > Alte .doc-Dateien vorher in Word als .docx speichern.
 

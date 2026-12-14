@@ -1,0 +1,79 @@
+"""Texterkennung: Bildaufbereitung, Begradigen, Silbentrennung, OCR-Verwechsler."""
+import os
+import sys
+
+import numpy as np
+import pymupdf as fitz
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+from schwarzwerk import detect, ocr, pdf  # noqa: E402
+
+pytestmark = pytest.mark.skipif(not pdf.ocr_available(), reason="keine OCR-Sprachdaten")
+
+
+def _scan(tmp_path, kind):
+    import ocr_benchmark as bench
+    path = str(tmp_path / "scan.pdf")
+    bench.make_scan(kind, path)
+    return path, bench
+
+
+def test_skewed_shadow_noise_scan_is_read_and_redacted(tmp_path):
+    path, bench = _scan(tmp_path, "skew shadow noise")
+    an = pdf.analyze(path)
+    assert an.ocr_used
+    for s in ("Lukas Brenner", "0761/4455667", "79098 Freiburg"):
+        assert s in " ".join(an.text.split())
+    out = str(tmp_path / "out.pdf")
+    an.redact(out, ["Lukas Brenner", "0761/4455667"])
+    again = " ".join(pdf.analyze(out).text.split())
+    assert "Brenner" not in again and "4455667" not in again
+    assert "Bericht" in again and "Kessler" in again and "Rückfragen" in again  # Nachbarwörter bleiben
+
+
+def test_skew_estimate_and_rotation_roundtrip():
+    img = np.full((800, 1000), 255, np.uint8)
+    for y in range(100, 700, 40):
+        img[y:y + 12, 100:900] = 0
+    tilted = ocr.rotate(img, 4.0)
+    est = ocr.estimate_skew(tilted)
+    assert abs(abs(est) - 4.0) < 0.3
+    assert abs(ocr.estimate_skew(ocr.rotate(tilted, est))) < 0.5
+
+
+def test_hyphenation_join(tmp_path):
+    d = fitz.open()
+    p = d.new_page()
+    p.insert_text((50, 72), "Ansprechpartner ist Herr Muster-", fontsize=12)
+    p.insert_text((50, 90), "mann aus Berlin.", fontsize=12)
+    d.save(tmp_path / "h.pdf")
+    an = pdf.analyze(str(tmp_path / "h.pdf"))
+    assert "Mustermann" in an.text
+    boxes = an.find_boxes(["Mustermann"])
+    assert len(boxes) == 2  # beide Zeilenteile werden geschwärzt
+    an.redact(str(tmp_path / "o.pdf"), ["Mustermann"])
+    out = pdf.extract_text(str(tmp_path / "o.pdf"))
+    assert "Muster" not in out and "mann aus" not in out and "Berlin" in out
+
+
+def test_ocr_digit_confusions():
+    t = "Tel. O761/445S667, geb. 12.O3.2021 in 79O98 Freiburg. Sie lebt gut."
+    cats = {f.category: f.text for f in detect.detect(t, use_ner=False)}
+    assert cats["TELEFON"] == "O761/445S667"
+    assert cats["DATUM"] == "12.O3.2021"
+    assert cats["ORT"] == "79O98 Freiburg"
+    assert detect.ocr_digit_fix("Sie lebt gut") == "Sie lebt gut"
+
+
+def test_parallel_equals_serial(tmp_path):
+    path, _ = _scan(tmp_path, "")
+    src = fitz.open(path)
+    d = fitz.open()
+    for _ in range(3):
+        d.insert_pdf(src)
+    multi = str(tmp_path / "m.pdf")
+    d.save(multi)
+    a = pdf.analyze(multi, parallel=False).text
+    b = pdf.analyze(multi, parallel=True).text
+    assert a == b and "Albers" in a

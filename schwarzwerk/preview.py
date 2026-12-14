@@ -37,7 +37,9 @@ class PageView(QGraphicsView):
         self.viewport().setMouseTracking(True)
         self.offsets: list[float] = []
         self.page_pixmaps: list[QPixmap] = []
-        self.overlays: list[QGraphicsRectItem] = []
+        self._box_items: list[QGraphicsRectItem] = []
+        self._area_items: list[QGraphicsRectItem] = []
+        self._geom_key: tuple = ()
         self.areas: list[tuple[int, fitz.Rect]] = []
         self.redacted_view = True
         self.area_mode = False
@@ -57,7 +59,8 @@ class PageView(QGraphicsView):
     # ---------- Dokument ----------
     def clear_document(self):
         self.scene().clear()
-        self.offsets, self.overlays, self.page_pixmaps, self.areas = [], [], [], []
+        self.offsets, self.page_pixmaps, self.areas = [], [], []
+        self._box_items, self._area_items, self._geom_key = [], [], ()
         self._page = -1
 
     def load(self, path: str) -> int:
@@ -91,39 +94,53 @@ class PageView(QGraphicsView):
         return fitz.Rect(r.left() / SCALE, (r.top() - top) / SCALE, r.right() / SCALE, (r.bottom() - top) / SCALE)
 
     def set_overlays(self, boxes: list[tuple], areas: list[tuple[int, fitz.Rect]]):
-        """boxes: (Box, aktiv, Gruppenfarbe). Aktiv = schwarz, inaktiv = gestrichelt (wird nicht geschwärzt)."""
-        for it in self.overlays:
-            self.scene().removeItem(it)
-        self.overlays = []
-        self.areas = list(areas)
-        for box, active, color in boxes:
-            if box.page >= len(self.offsets):
-                continue
-            it = self.scene().addRect(self._scene_rect(box.page, box.rect))
-            hl = self.highlight and box.term == self.highlight
-            col = QColor(color)
-            if active and self.redacted_view:
-                it.setBrush(QBrush(QColor(0, 0, 0, 240)))
-                it.setPen(QPen(col if hl else QColor(0, 0, 0), 3 if hl else 1))
-            elif active:
+        """boxes: (Box, aktiv, Gruppenfarbe). Aktiv = schwarz, inaktiv = gestrichelt (wird nicht geschwärzt).
+        Rechtecke werden nur neu angelegt, wenn sich die Fundstellen ändern – sonst nur umgefärbt
+        (wichtig für flüssiges Hervorheben beim Überfahren mit der Maus)."""
+        boxes = [b for b in boxes if b[0].page < len(self.offsets)]
+        key = tuple((b.page, b.term, tuple(b.rect)) for b, _a, _c in boxes)
+        if key != self._geom_key:
+            for it in self._box_items:
+                self.scene().removeItem(it)
+            self._box_items = []
+            for box, _a, _c in boxes:
+                it = self.scene().addRect(self._scene_rect(box.page, box.rect))
+                it.setData(0, KIND_BOX)
+                it.setData(1, box.term)
+                it.setCursor(Qt.PointingHandCursor)
+                it.setZValue(2)
+                self._box_items.append(it)
+            self._geom_key = key
+        for it, (box, active, color) in zip(self._box_items, boxes):
+            self._style_box(it, box.term, active, color)
+        self._set_areas(areas)
+
+    def _style_box(self, it, term: str, active: bool, color: str):
+        hl = bool(self.highlight) and term == self.highlight
+        col = QColor(color)
+        if active and self.redacted_view:
+            it.setBrush(QBrush(QColor(0, 0, 0, 240)))
+            it.setPen(QPen(col if hl else QColor(0, 0, 0), 3 if hl else 1))
+        elif active:
+            fill = QColor(col)
+            fill.setAlpha(110 if hl else 55)
+            it.setBrush(QBrush(fill))
+            it.setPen(QPen(col, 2 if hl else 1.2))
+        else:
+            if hl:
                 fill = QColor(col)
-                fill.setAlpha(110 if hl else 55)
+                fill.setAlpha(40)
                 it.setBrush(QBrush(fill))
-                it.setPen(QPen(col, 2 if hl else 1.2))
             else:
-                if hl:
-                    fill = QColor(col)
-                    fill.setAlpha(40)
-                    it.setBrush(QBrush(fill))
-                else:
-                    it.setBrush(Qt.NoBrush)
-                it.setPen(QPen(col, 2 if hl else 1.2, Qt.DashLine))
-            it.setData(0, KIND_BOX)
-            it.setData(1, box.term)
-            it.setToolTip(f"{box.term}\nKlick: {'nicht ' if active else ''}schwärzen · Rechtsklick: Optionen")
-            it.setCursor(Qt.PointingHandCursor)
-            it.setZValue(2)
-            self.overlays.append(it)
+                it.setBrush(Qt.NoBrush)
+            it.setPen(QPen(col, 2 if hl else 1.2, Qt.DashLine))
+        it.setToolTip(f"{term}\nKlick: {'nicht ' if active else ''}schwärzen · Rechtsklick: Optionen")
+
+    def _set_areas(self, areas):
+        for it in self._area_items:
+            self.scene().removeItem(it)
+        self._area_items = []
+        self.areas = list(areas)
         for i, (page, rect) in enumerate(self.areas):
             if page >= len(self.offsets):
                 continue
@@ -136,7 +153,7 @@ class PageView(QGraphicsView):
                           "Rechtsklick: entfernen")
             it.setCursor(Qt.SizeAllCursor)
             it.setZValue(3)
-            self.overlays.append(it)
+            self._area_items.append(it)
             hr = self._scene_rect(page, rect)
             h = self.scene().addRect(QRectF(hr.right() - 4, hr.bottom() - 4, 8, 8),
                                      QPen(QColor("white")), QBrush(QColor(theme.ACCENT)))
@@ -144,7 +161,7 @@ class PageView(QGraphicsView):
             h.setData(0, KIND_AREA)
             h.setData(1, i)
             h.setCursor(Qt.SizeFDiagCursor)
-            self.overlays.append(h)
+            self._area_items.append(h)
 
     def scroll_to(self, page: int, rect: fitz.Rect | None = None):
         if page >= len(self.offsets):

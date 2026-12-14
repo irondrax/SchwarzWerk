@@ -35,13 +35,45 @@ def ocr_available() -> bool:
 def open_doc(path: str):
     """PDF öffnen; Bilddateien (Scans/Fotos) werden in ein PDF umgewandelt."""
     if Path(path).suffix.lower() in IMAGE_EXT:
-        with fitz.open(path) as img:
+        data = _image_upright(path)
+        with (fitz.open(stream=data, filetype="png") if data else fitz.open(path)) as img:
             return fitz.open("pdf", img.convert_to_pdf())
     return fitz.open(path)
 
 
+def _image_upright(path: str) -> bytes | None:
+    """Handy-Fotos: EXIF-Drehung anwenden (sonst liegt die Seite quer und die OCR scheitert)."""
+    try:
+        from PySide6.QtCore import QBuffer, QIODevice
+        from PySide6.QtGui import QImageReader
+    except ImportError:
+        return None
+    r = QImageReader(path)
+    r.setAutoTransform(True)
+    if r.transformation().value == 0:  # keine Drehung nötig
+        return None
+    img = r.read()
+    if img.isNull():
+        return None
+    buf = QBuffer()
+    buf.open(QIODevice.WriteOnly)
+    img.save(buf, "PNG")
+    return bytes(buf.data())
+
+
 def _needs_ocr(page) -> bool:
-    return len(page.get_text().strip()) < MIN_TEXT_CHARS and bool(page.get_images())
+    """Scan-Seite? Wenig Text, oder ein großes Bild mit nur wenig echtem Text darüber
+    (z. B. gedruckte Kopfzeile + eingescannter Inhalt)."""
+    if not page.get_images():
+        return False
+    n = len(page.get_text().strip())
+    if n < MIN_TEXT_CHARS:
+        return True
+    area = abs(page.rect)
+    covered = 0.0
+    for info in page.get_image_info():
+        covered += abs(fitz.Rect(info["bbox"]) & page.rect)
+    return area > 0 and covered / area > 0.6 and n < 300
 
 
 def norm(word: str) -> str:
@@ -54,6 +86,8 @@ class Word:
     text: str
     key: str  # normalisiert
     line: tuple  # (block, line) – für zeilenweise Boxen
+    cont: int = -1  # Index des Wortteils in der nächsten Zeile (Silbentrennung "Muster-" + "mann")
+    is_cont: bool = False
 
 
 @dataclass
@@ -75,6 +109,7 @@ class Analysis:
     """Einmal gelesenes Dokument (inkl. OCR-Ergebnis) – Grundlage für Vorschau und Schwärzung."""
     path: str
     pages: list[PageInfo] = field(default_factory=list)
+    cleanup: list[str] = field(default_factory=list)
     sizes: list[tuple[float, float]] = field(default_factory=list)
 
     @property
@@ -90,27 +125,36 @@ class Analysis:
         """Nur vollständige Wörter/Wortfolgen – niemals Buchstaben mitten in einem Wort."""
         boxes: list[Box] = []
         terms = sorted({t.strip() for t in terms if t.strip()}, key=len, reverse=True)
+        tok_terms = [(t, [k for k in (norm(x) for x in t.split()) if k]) for t in terms]
         for pno, page in enumerate(self.pages):
+            seq = [i for i, w in enumerate(page.words) if not w.is_cont]  # Trennungs-Reste überspringen
+            keys = [page.words[i].key for i in seq]
+            index: dict[str, list[int]] = {}
+            for pos, k in enumerate(keys):
+                index.setdefault(k, []).append(pos)
             used: set[int] = set()
-            keys = [w.key for w in page.words]
-            for term in terms:
-                toks = [norm(t) for t in term.split()]
-                toks = [t for t in toks if t]
+            for term, toks in tok_terms:
                 if not toks:
                     continue
                 n = len(toks)
-                hit_idx: list[list[int]] = []
-                for i in range(len(keys) - n + 1):
-                    if keys[i:i + n] == toks and not used.intersection(range(i, i + n)):
-                        hit_idx.append(list(range(i, i + n)))
+                hits: list[list[int]] = []
+                for pos in index.get(toks[0], ()):
+                    if keys[pos:pos + n] == toks and not used.intersection(range(pos, pos + n)):
+                        hits.append(list(range(pos, pos + n)))
                 # Wort enthält den Begriff an Wortgrenzen (z. B. "Tel:0171/123456" oder "max@x.de,")
                 if n == 1 and len(toks[0]) >= 5:
                     pat = re.compile(r"(?<!\w)" + re.escape(toks[0]) + r"(?!\w)")
-                    for i, k in enumerate(keys):
-                        if i not in used and k != toks[0] and pat.search(k):
-                            hit_idx.append([i])
-                for idx in hit_idx:
-                    used.update(idx)
+                    for pos, k in enumerate(keys):
+                        if pos not in used and k != toks[0] and toks[0] in k and pat.search(k):
+                            hits.append([pos])
+                for h in hits:
+                    used.update(h)
+                    idx = []
+                    for pos in h:
+                        i = seq[pos]
+                        idx.append(i)
+                        if page.words[i].cont >= 0:
+                            idx.append(page.words[i].cont)
                     boxes.extend(self._line_boxes(pno, page, idx, term))
         return boxes
 
@@ -135,6 +179,7 @@ class Analysis:
             for page in doc:
                 # Text darunter wird gelöscht, Bildpixel werden überschrieben (wichtig bei Scans)
                 page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
+            self.cleanup = clean_hidden(doc, terms)
             doc.set_metadata({})
             try:
                 doc.del_xml_metadata()
@@ -144,29 +189,169 @@ class Analysis:
         return len(boxes)
 
 
+def clean_hidden(doc, terms: list[str]) -> list[str]:
+    """Versteckte Stellen bereinigen, die nicht auf der Seite sichtbar sind. Gibt eine Liste der
+    Maßnahmen zurück (für den Hinweis nach dem Speichern)."""
+    from .docx_redact import build_pattern
+    pat = build_pattern(terms)
+    hit = (lambda s: bool(s) and bool(pat.search(s))) if pat else (lambda s: False)
+    done: dict[str, int] = {}
+
+    def note(k):
+        done[k] = done.get(k, 0) + 1
+
+    for page in doc:
+        # Kommentare, Notizen, Markierungen usw. (enthalten oft Namen des Bearbeiters)
+        for annot in list(page.annots() or []):
+            page.delete_annot(annot)
+            note("Kommentare/Anmerkungen entfernt")
+        for link in page.get_links():
+            if hit(link.get("uri", "")):
+                page.delete_link(link)
+                note("Links mit Treffern entfernt")
+        for w in list(page.widgets() or []):
+            if hit(str(w.field_value or "")) or hit(w.field_label or ""):
+                w.field_value = " "  # leerer Text wird von MuPDF ignoriert
+                w.update()
+                note("Formularfelder geleert")
+    toc = doc.get_toc(simple=False)
+    if any(hit(e[1]) for e in toc):
+        for e in toc:
+            if hit(e[1]):
+                e[1] = pat.sub(lambda m: "█" * len(m.group()), e[1])
+                note("Lesezeichen bereinigt")
+        doc.set_toc(toc)
+    for name in list(doc.embfile_names()):
+        doc.embfile_del(name)
+        note("Dateianhänge entfernt")
+    return [f"{k}: {v}" for k, v in done.items()]
+
+
 class AnalysisCancelled(Exception):
     """Vom Benutzer abgebrochen."""
 
 
-def analyze(path: str, force_ocr: bool = False, progress=None) -> Analysis:
-    """progress(seite, anzahl) -> False bricht die Analyse ab."""
+def _make_words(raw) -> list[Word]:
+    words = []
+    for x0, y0, x1, y1, txt, blk, ln, *_ in raw:
+        k = norm(txt)
+        if k:
+            words.append(Word(fitz.Rect(x0, y0, x1, y1), txt, k, (blk, ln)))
+    # Silbentrennung am Zeilenende: "Muster-" + "mann" -> "Mustermann"
+    for i in range(len(words) - 1):
+        w, nx = words[i], words[i + 1]
+        t = w.text.rstrip()
+        if (w.line != nx.line and t.endswith("-") and len(t) > 2 and t[-2].isalpha()
+                and nx.text[:1].isalpha() and not w.is_cont):
+            joined = t[:-1] + nx.text if nx.text[0].islower() else t + nx.text
+            w.key, w.cont = norm(joined), i + 1
+            nx.is_cont = True
+    return words
+
+
+_HYPHEN = re.compile(r"(\w)-[ \t]*\n[ \t]*([a-zäöüß])")
+
+
+def _words_text(words: list[Word]) -> str:
+    lines, cur, last = [], [], None
+    for w in words:
+        if last is not None and w.line != last:
+            lines.append(" ".join(cur))
+            cur = []
+        cur.append(w.text)
+        last = w.line
+    if cur:
+        lines.append(" ".join(cur))
+    return "\n".join(lines)
+
+
+def dehyphenate(text: str) -> str:
+    return _HYPHEN.sub(r"\1\2", text)
+
+
+def _workers(n_pages: int) -> int:
+    return max(1, min(n_pages, (os.cpu_count() or 2) - 1, 6))
+
+
+def analyze(path: str, force_ocr: bool = False, progress=None, parallel: bool = True,
+            preprocess: bool = True) -> Analysis:
+    """progress(fertig, anzahl) -> False bricht die Analyse ab."""
+    from . import ocr
     td = tessdata_dir()
     an = Analysis(path)
+    raw: dict[int, tuple[list, bool]] = {}
+    ocr_pages: list[int] = []
     with open_doc(path) as doc:
-        for pno, page in enumerate(doc):
-            if progress and progress(pno + 1, len(doc)) is False:
-                raise AnalysisCancelled()
-            use_ocr = bool(td) and (force_ocr or _needs_ocr(page))
-            tp = (page.get_textpage_ocr(language=OCR_LANG, dpi=OCR_DPI, full=True, tessdata=td)
-                  if use_ocr else page.get_textpage())
-            words = []
-            for x0, y0, x1, y1, txt, blk, ln, _wn in page.get_text("words", textpage=tp, sort=True):
-                k = norm(txt)
-                if k:
-                    words.append(Word(fitz.Rect(x0, y0, x1, y1), txt, k, (blk, ln)))
-            an.pages.append(PageInfo(words, page.get_text(textpage=tp), use_ocr))
+        total = len(doc)
+        for page in doc:
             an.sizes.append((page.rect.width, page.rect.height))
+            if td and (force_ocr or _needs_ocr(page)):
+                ocr_pages.append(page.number)
+            else:
+                raw[page.number] = (page.get_text("words", sort=True), False)
+        done = len(raw)
+        if progress and progress(done, total) is False:
+            raise AnalysisCancelled()
+
+        def seq_ocr(pages):
+            nonlocal done
+            for pno in pages:
+                page = doc[pno]
+                if page.rotation:  # gedrehte Seiten: bewährter Weg ohne eigene Aufbereitung
+                    tp = page.get_textpage_ocr(language=OCR_LANG, dpi=OCR_DPI, full=True, tessdata=td)
+                    raw[pno] = (page.get_text("words", textpage=tp, sort=True), True)
+                else:
+                    raw[pno] = (ocr.ocr_page(page, td, OCR_LANG, preprocess)[0], True)
+                done += 1
+                if progress and progress(done, total) is False:
+                    raise AnalysisCancelled()
+
+        pool_pages = [p for p in ocr_pages if not doc[p].rotation]
+        if parallel and len(pool_pages) >= 2 and _workers(len(pool_pages)) > 1:
+            left = _ocr_parallel(path, pool_pages, td, preprocess, raw, progress, done, total)
+            done = total - len(ocr_pages) + (len(pool_pages) - len(left)) + 0
+            seq_ocr([p for p in ocr_pages if p not in pool_pages] + left)
+        else:
+            seq_ocr(ocr_pages)
+
+    for pno in range(total):
+        words_raw, used_ocr = raw[pno]
+        words = _make_words(words_raw)
+        an.pages.append(PageInfo(words, dehyphenate(_words_text(words)), used_ocr))
     return an
+
+
+def _ocr_parallel(path, pages, td, preprocess, raw, progress, done, total) -> list[int]:
+    """OCR mehrerer Seiten gleichzeitig in Hilfsprozessen. Gibt nicht erledigte Seiten zurück
+    (z. B. wenn Hilfsprozesse nicht starten können) – diese werden danach seriell erkannt."""
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
+    from .ocr import ocr_worker
+    left = set(pages)
+    try:
+        ex = ProcessPoolExecutor(max_workers=_workers(len(pages)), mp_context=mp.get_context("spawn"))
+    except Exception:
+        return sorted(left)
+    try:
+        futs = [ex.submit(ocr_worker, path, p, td, OCR_LANG, preprocess) for p in pages]
+        for f in as_completed(futs):
+            pno, words = f.result()
+            raw[pno] = (words, True)
+            left.discard(pno)
+            done += 1
+            if progress and progress(done, total) is False:
+                for x in futs:
+                    x.cancel()
+                raise AnalysisCancelled()
+    except AnalysisCancelled:
+        ex.shutdown(wait=False, cancel_futures=True)
+        raise
+    except Exception:
+        ex.shutdown(wait=False, cancel_futures=True)
+        return sorted(left)
+    ex.shutdown(wait=True)
+    return []
 
 
 # ---------- einfache Schnittstelle (engine) ----------

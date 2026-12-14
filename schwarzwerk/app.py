@@ -137,6 +137,10 @@ class MainWindow(QMainWindow):
         self.redo_stack: list[dict] = []
         self.dirty = False
         self.worker: Analyzer | None = None
+        self._old_workers: list[Analyzer] = []
+        self._ctx_cache: tuple = (None, {})
+        self._stats_cache: tuple = (None, {})
+        self._flat_text: tuple = (None, "")
         self.saver: Saver | None = None
         self._force_close = False
 
@@ -497,9 +501,10 @@ class MainWindow(QMainWindow):
         if not self._force_close and not self._confirm_discard():
             e.ignore()
             return
-        if self.worker and self.worker.isRunning():
-            self.worker.stop = True
-            self.worker.wait(3000)
+        for w in [self.worker, *self._old_workers]:
+            if w and w.isRunning():
+                w.stop = True
+                w.wait(5000)
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("splitter", self.splitter.saveState())
         super().closeEvent(e)
@@ -549,12 +554,11 @@ class MainWindow(QMainWindow):
         except ValueError as e:
             QMessageBox.warning(self, "Dateityp nicht unterstützt", str(e))
             return
-        if self.worker and self.worker.isRunning():
-            self.worker.stop = True
-            self.worker.wait(5000)
         if not self._confirm_discard():
             return
+        self._stop_worker()
         self.path, self.doc = path, None
+        self._ctx_cache = (None, {})
         self.findings, self.checked, self.areas, self.boxes_all = {}, {}, [], []
         self.groups_on = {g: True for g in detect.GROUPS}
         self.undo_stack.clear()
@@ -588,16 +592,28 @@ class MainWindow(QMainWindow):
             self.view_stack.setCurrentWidget(self.textview)
         self.reanalyze()
 
+    def _stop_worker(self):
+        """Laufende Analyse abbrechen, ohne die Oberfläche zu blockieren. Ihr Ergebnis wird ignoriert."""
+        if self.worker and self.worker.isRunning():
+            self.worker.stop = True
+            self._old_workers.append(self.worker)
+            self.worker.finished.connect(lambda w=self.worker: w in self._old_workers and self._old_workers.remove(w))
+        self.worker = None
+        self.banner.hide()
+
     def reanalyze(self):
-        if not self.path or (self.worker and self.worker.isRunning()):
+        if not self.path:
             return
+        if self.worker and self.worker.isRunning():
+            self._stop_worker()
         self.banner.start(f"Analysiere {Path(self.path).name} …")
         self.worker = Analyzer(self.path, self.opts["ner"] and detect.nlp_available(), self.opts["ocr"])
-        self.worker.progress.connect(lambda i, n: self.banner.update_progress(
-            i, n, f"Seite {i} von {n} wird gelesen …" + (" (Texterkennung)" if pdf.ocr_available() else "")))
-        self.worker.done.connect(self.show_results)
-        self.worker.failed.connect(self._analysis_failed)
-        self.worker.cancelled.connect(self._analysis_cancelled)
+        w = self.worker  # Signale veralteter Analysen (anderes Dokument) ignorieren
+        w.progress.connect(lambda i, n, w=w: w is self.worker and self.banner.update_progress(
+            i, n, f"Seite {i} von {n} wird gelesen …"))
+        w.done.connect(lambda d, f, w=w: w is self.worker and self.show_results(d, f))
+        w.failed.connect(lambda m, w=w: w is self.worker and self._analysis_failed(m))
+        w.cancelled.connect(lambda w=w: w is self.worker and self._analysis_cancelled())
         self.worker.finished.connect(self._update_actions)
         self.worker.start()
         self._update_actions()
@@ -769,23 +785,36 @@ class MainWindow(QMainWindow):
             self.zoom_slider.blockSignals(False)
 
     def _stats(self):
+        if self._stats_cache[0] is self.boxes_all:
+            return self._stats_cache[1]
         stats: dict[str, tuple[int, list[int]]] = {}
         for b in self.boxes_all:
             n, pages = stats.get(b.term, (0, []))
             if b.page not in pages:
                 pages = pages + [b.page]
             stats[b.term] = (n + 1, pages)
+        self._stats_cache = (self.boxes_all, stats)
         return stats
 
     def _contexts(self) -> dict[str, str]:
+        """Textausschnitte für Tooltips – nur neu berechnen, wenn sich die Begriffe ändern."""
+        key = (id(self.doc), frozenset(self.findings))
+        if self._ctx_cache[0] == key:
+            return self._ctx_cache[1]
         out = {}
         if not self.doc:
             return out
-        text = " ".join(self.doc.text.split())
+        if self._flat_text[0] is not self.doc:
+            self._flat_text = (self.doc, " ".join(self.doc.text.split()))
+        text = self._flat_text[1]
         for t in self.findings:
+            if t in self._ctx_cache[1]:
+                out[t] = self._ctx_cache[1][t]
+                continue
             m = re.search(r"(?<!\w)" + r"\s+".join(re.escape(w) for w in t.split()) + r"(?!\w)", text, re.I)
             if m:
                 out[t] = text[max(0, m.start() - 40):m.end() + 40]
+        self._ctx_cache = (key, out)
         return out
 
     def refresh(self, *_):
@@ -879,7 +908,9 @@ class MainWindow(QMainWindow):
         box.setWindowTitle("Gespeichert")
         box.setIconPixmap(theme.app_icon_pixmap(48))
         box.setText(f"<b>{n} Stellen geschwärzt</b> und gespeichert:<br>{html.escape(dst)}")
-        box.setInformativeText("Bitte das Ergebnis vor der Weitergabe kurz prüfen.")
+        extra = self.doc.analysis.cleanup if self.doc and self.doc.analysis and self.doc.is_pdf_like else []
+        box.setInformativeText(("Zusätzlich bereinigt: " + "; ".join(extra) + ".\n\n" if extra else "")
+                               + "Bitte das Ergebnis vor der Weitergabe kurz prüfen.")
         open_file = box.addButton("Datei öffnen", QMessageBox.ActionRole)
         open_dir = box.addButton("Ordner öffnen", QMessageBox.ActionRole)
         box.addButton("Fertig", QMessageBox.AcceptRole)
@@ -900,6 +931,7 @@ def main():
     app.setApplicationName("SchwarzWerk")
     app.setWindowIcon(theme.app_icon())
     theme.apply(app, QSettings("SchwarzWerk", "SchwarzWerk").value("theme", "system", type=str))
+    detect.preload()
     win = MainWindow()
     win.show()
     if len(sys.argv) > 1:

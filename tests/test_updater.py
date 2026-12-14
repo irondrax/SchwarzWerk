@@ -45,3 +45,23 @@ def test_only_github_allowed_during_update():
             socket.getaddrinfo("example.com", 443)
     with pytest.raises(NetworkBlockedError):
         socket.getaddrinfo("api.github.com", 443)  # außerhalb der Update-Prüfung gesperrt
+
+
+def test_update_script_never_mirrors(tmp_path):
+    """Regression: /MIR hätte alle fremden Dateien im Programmordner (z. B. Downloads) gelöscht."""
+    from pathlib import Path
+    script = updater.update_script(Path("C:/tmp/neu"), Path("C:/Users/x/Downloads"), 1234, Path("C:/tmp"))
+    assert "/MIR" not in script.upper() and "/PURGE" not in script.upper()
+    assert " /E " in script
+
+
+def test_find_app_root(tmp_path):
+    (tmp_path / "a" / "SchwarzWerk").mkdir(parents=True)
+    (tmp_path / "a" / "SchwarzWerk" / "SchwarzWerk.exe").write_bytes(b"x")
+    assert updater.find_app_root(tmp_path / "a") == tmp_path / "a" / "SchwarzWerk"
+    (tmp_path / "b").mkdir()
+    (tmp_path / "b" / "SchwarzWerk.exe").write_bytes(b"x")
+    assert updater.find_app_root(tmp_path / "b") == tmp_path / "b"
+    (tmp_path / "c").mkdir()
+    with pytest.raises(RuntimeError):
+        updater.find_app_root(tmp_path / "c")

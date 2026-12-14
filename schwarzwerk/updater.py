@@ -65,6 +65,26 @@ def is_frozen() -> bool:
     return getattr(sys, "frozen", False)
 
 
+def find_app_root(extracted: Path) -> Path:
+    """ZIP kann die Programmdateien direkt oder in einem Unterordner 'SchwarzWerk' enthalten."""
+    for cand in (extracted, extracted / "SchwarzWerk"):
+        if (cand / "SchwarzWerk.exe").exists():
+            return cand
+    raise RuntimeError("Update-Paket unvollständig (SchwarzWerk.exe fehlt).")
+
+
+def update_script(src: Path, app_dir: Path, pid: int, tmp: Path) -> str:
+    """Hilfsskript: wartet auf das Programmende, kopiert die neuen Dateien und startet neu.
+    WICHTIG: nur überschreiben/ergänzen (/E) – niemals /MIR, das würde fremde Dateien im Ordner löschen."""
+    return ("@echo off\r\n"
+            "title SchwarzWerk wird aktualisiert\r\n"
+            ":warten\r\n"
+            f'tasklist /FI "PID eq {pid}" | find "{pid}" >nul && (timeout /t 1 >nul & goto warten)\r\n'
+            f'robocopy "{src}" "{app_dir}" /E /R:5 /W:1 /NFL /NDL /NJH /NJS >nul\r\n'
+            f'start "" "{app_dir / "SchwarzWerk.exe"}"\r\n'
+            f'rmdir /s /q "{tmp}"\r\n')
+
+
 def download_and_install(info: UpdateInfo) -> None:
     """Lädt das Update, prüft die Prüfsumme und startet ein Hilfsskript, das nach dem
     Beenden des Programms die Dateien ersetzt und SchwarzWerk neu startet."""
@@ -86,20 +106,13 @@ def download_and_install(info: UpdateInfo) -> None:
             if name.startswith(("/", "\\")) or ".." in Path(name).parts:
                 raise RuntimeError("Ungültiger Inhalt im Update-Paket.")
         z.extractall(new_dir)
-    if not (new_dir / "SchwarzWerk.exe").exists():
-        raise RuntimeError("Update-Paket unvollständig (SchwarzWerk.exe fehlt).")
-
+    src = find_app_root(new_dir)
     app_dir = Path(sys.executable).parent
+    if not (app_dir / "_internal").is_dir():
+        raise RuntimeError("Unerwartete Installation (Ordner „_internal“ fehlt neben SchwarzWerk.exe). "
+                           "Bitte die neue Version manuell herunterladen.")
     script = tmp / "update.cmd"
-    script.write_text(
-        "@echo off\r\n"
-        f"title SchwarzWerk wird aktualisiert\r\n"
-        f":warten\r\n"
-        f'tasklist /FI "PID eq {os.getpid()}" | find "{os.getpid()}" >nul && (timeout /t 1 >nul & goto warten)\r\n'
-        f'robocopy "{new_dir}" "{app_dir}" /MIR /R:5 /W:1 /NFL /NDL /NJH /NJS >nul\r\n'
-        f'start "" "{app_dir / "SchwarzWerk.exe"}"\r\n'
-        f'rmdir /s /q "{tmp}"\r\n',
-        encoding="mbcs" if os.name == "nt" else "utf-8",
-    )
+    script.write_text(update_script(src, app_dir, os.getpid(), tmp),
+                      encoding="mbcs" if os.name == "nt" else "utf-8")
     subprocess.Popen(["cmd", "/c", str(script)], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                      close_fds=True)
