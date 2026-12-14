@@ -232,25 +232,17 @@ def test_pdf_hidden_content(tmp_path):
 def _jpeg_with_orientation(path, orientation=6):
     """JPEG mit EXIF-Drehung erzeugen (wie ein hochkant fotografiertes Handy-Bild)."""
     import struct
-    from PySide6.QtCore import QBuffer, QIODevice
-    from PySide6.QtGui import QColor, QFont, QImage, QPainter
-    from PySide6.QtWidgets import QApplication
-    QApplication.instance() or QApplication([])
-    img = QImage(900, 500, QImage.Format_RGB32)
-    img.fill(QColor("white"))
-    pt = QPainter(img)
-    pt.setFont(QFont("DejaVu Sans", 28))
-    pt.setPen(QColor("black"))
-    pt.drawText(40, 120, "Herr Max Mustermann")
-    pt.drawText(40, 200, "Telefon 0171 9876543")
-    pt.end()
-    # Bild um 90° gegen den Uhrzeigersinn gedreht speichern, EXIF sagt "um 90° drehen"
-    from PySide6.QtGui import QTransform
-    img = img.transformed(QTransform().rotate(-90))
-    buf = QBuffer()
-    buf.open(QIODevice.WriteOnly)
-    img.save(buf, "JPG", 95)
-    jpg = bytes(buf.data())
+
+    import numpy as np
+    d = fitz.open()
+    p = d.new_page(width=500, height=280)
+    p.insert_text((20, 80), "Herr Max Mustermann", fontsize=24)
+    p.insert_text((20, 140), "Telefon 0171 9876543", fontsize=24)
+    pix = p.get_pixmap(dpi=200, colorspace=fitz.csGRAY)
+    img = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.stride)[:, :pix.width]
+    img = np.ascontiguousarray(np.rot90(img, 1))  # gespeichert gedreht, EXIF sagt "um 90° drehen"
+    rot = fitz.Pixmap(fitz.csGRAY, img.shape[1], img.shape[0], img.tobytes(), 0)
+    jpg = rot.tobytes("jpeg", jpg_quality=92)
     ifd = struct.pack(">HHHLHH", 1, 0x0112, 3, 1, orientation, 0) + b"\0\0\0\0"
     tiff = b"MM\0*" + struct.pack(">L", 8) + ifd
     app1 = b"Exif\0\0" + tiff
