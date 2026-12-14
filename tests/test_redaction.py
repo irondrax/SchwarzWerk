@@ -69,3 +69,40 @@ def test_network_blocked():
     block_network()
     with pytest.raises(NetworkBlockedError):
         socket.create_connection(("example.com", 80))
+
+
+def _make_scan(path, dpi=200):
+    """Simulierter Scan: Seite nur als Bild, ohne Textebene."""
+    d = fitz.open()
+    p = d.new_page()
+    p.insert_text((50, 72), SAMPLE, fontsize=12)
+    pix = p.get_pixmap(dpi=dpi)
+    s = fitz.open()
+    sp = s.new_page(width=p.rect.width, height=p.rect.height)
+    sp.insert_image(sp.rect, pixmap=pix)
+    s.save(path)
+    return pix
+
+
+def _ocr_check(src, dst):
+    text = engine.extract_text(str(src))
+    assert "Mustermann" in text  # OCR hat gelesen
+    engine.redact(str(src), str(dst), terms_of(text))
+    out = engine.extract_text(str(dst), force_ocr=True)  # Ergebnis erneut per OCR lesen
+    for s in SECRETS:
+        assert s not in out, s
+    assert "Telefon" in out
+
+
+def test_scanned_pdf_ocr(tmp_path):
+    from schwarzwerk import pdf
+    assert pdf.ocr_available()
+    _make_scan(tmp_path / "scan.pdf")
+    _ocr_check(tmp_path / "scan.pdf", tmp_path / "out.pdf")
+
+
+def test_image_file_ocr(tmp_path):
+    pix = _make_scan(tmp_path / "scan.pdf")
+    pix.save(tmp_path / "scan.png")
+    assert engine.output_suffix(str(tmp_path / "scan.png")) == ".pdf"
+    _ocr_check(tmp_path / "scan.png", tmp_path / "out.pdf")

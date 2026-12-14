@@ -1,6 +1,7 @@
 # SchwarzWerk
 
-Windows-Programm zum **lokalen Schwärzen** personenbezogener Daten in PDF- und Word-Dokumenten (.docx).
+Windows-Programm zum **lokalen Schwärzen** personenbezogener Daten in PDF- und Word-Dokumenten (.docx)
+sowie in **gescannten Dokumenten** (Scan-PDFs, JPG, PNG, TIFF).
 Es werden **keine Daten ins Internet gesendet** – das Programm sperrt beim Start sogar aktiv jeden
 Netzwerkzugriff des eigenen Prozesses.
 
@@ -19,7 +20,13 @@ Eigene Begriffe lassen sich zusätzlich hinzufügen; jeder Treffer kann per Hake
 **Word:** Treffer werden durch `█████` ersetzt, Dokumenteigenschaften geleert.
 
 > Automatische Erkennung ist nie 100 % perfekt – das Ergebnis vor der Weitergabe kurz prüfen.
-> Gescannte PDFs (nur Bild, kein Text) werden derzeit nicht erkannt; alte .doc-Dateien vorher in Word als .docx speichern.
+**Scans / Bilder:** Seiten ohne Textebene werden automatisch per **lokaler Texterkennung (OCR)** gelesen
+(in PyMuPDF eingebautes Tesseract, deutsche Sprachdaten liegen im Ordner `tessdata`). Die gefundenen Stellen
+werden direkt **in den Bildpixeln** geschwärzt – darunter bleibt nichts erhalten. Bilddateien werden als PDF gespeichert.
+Bei gemischten Seiten (Text + eingescannte Bereiche) die Option „Texterkennung (OCR) erzwingen“ aktivieren.
+
+> Tipp für gute OCR-Ergebnisse: mit mindestens 300 dpi scannen. Handschrift wird nicht zuverlässig erkannt.
+> Alte .doc-Dateien vorher in Word als .docx speichern.
 
 ## Installation
 **Fertige EXE:** Im GitHub-Reiter *Actions → Windows-Build* das Artefakt `SchwarzWerk-Windows` herunterladen,

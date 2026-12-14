@@ -7,5 +7,6 @@ python -m venv .venv
 .\.venv\Scripts\pyinstaller --noconfirm --windowed --name SchwarzWerk `
   --collect-all de_core_news_md --collect-data spacy --collect-submodules spacy `
   --collect-all thinc --collect-all blis --collect-all srsly --collect-all cymem --collect-all preshed `
+  --add-data "tessdata;tessdata" `
   run.py
 Write-Host "Fertig: dist\SchwarzWerk\SchwarzWerk.exe"

@@ -7,30 +7,31 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QCursor
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget,
     QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QSplitter, QTextBrowser,
     QVBoxLayout, QWidget,
 )
 
-from . import __version__, detect, engine
+from . import __version__, detect, engine, pdf
 from .offline import block_network
 
-FILTER = "Dokumente (*.pdf *.docx);;PDF (*.pdf);;Word (*.docx)"
+FILTER = ("Dokumente (*.pdf *.docx *.png *.jpg *.jpeg *.tif *.tiff *.bmp);;PDF (*.pdf);;Word (*.docx);;"
+          "Scans/Bilder (*.png *.jpg *.jpeg *.tif *.tiff *.bmp)")
 
 
 class Analyzer(QThread):
     done = Signal(str, list)
     failed = Signal(str)
 
-    def __init__(self, path: str, use_ner: bool, include_org: bool):
+    def __init__(self, path: str, use_ner: bool, include_org: bool, force_ocr: bool):
         super().__init__()
-        self.path, self.use_ner, self.include_org = path, use_ner, include_org
+        self.path, self.use_ner, self.include_org, self.force_ocr = path, use_ner, include_org, force_ocr
 
     def run(self):
         try:
-            text = engine.extract_text(self.path)
+            text = engine.extract_text(self.path, self.force_ocr)
             self.done.emit(text, detect.detect(text, self.use_ner, self.include_org))
         except Exception as e:  # noqa: BLE001
             self.failed.emit(str(e))
@@ -57,11 +58,15 @@ class MainWindow(QMainWindow):
         self.ner_cb.setChecked(detect.nlp_available())
         self.ner_cb.setEnabled(detect.nlp_available())
         self.org_cb = QCheckBox("Firmen/Organisationen")
-        for cb in (self.ner_cb, self.org_cb):
+        self.ocr_cb = QCheckBox("Texterkennung (OCR) auf allen PDF-Seiten erzwingen")
+        self.ocr_cb.setToolTip("Gescannte Seiten werden automatisch per OCR gelesen. Diese Option erzwingt OCR\n"
+                               "auch für gemischte Seiten (Text + eingescannte Bereiche). Langsamer.")
+        self.ocr_cb.setEnabled(pdf.ocr_available())
+        for cb in (self.ner_cb, self.org_cb, self.ocr_cb):
             cb.toggled.connect(self.reanalyze)
 
         top = QHBoxLayout()
-        for w in (open_btn, self.ner_cb, self.org_cb):
+        for w in (open_btn, self.ner_cb, self.org_cb, self.ocr_cb):
             top.addWidget(w)
         top.addStretch()
         top.addWidget(self.save_btn)
@@ -130,15 +135,20 @@ class MainWindow(QMainWindow):
             return
         manual = [self.list.item(i).text() for i in range(self.list.count())
                   if self.list.item(i).data(Qt.UserRole) == "MANUELL"]
-        self.status.showMessage(f"Analysiere {Path(self.path).name} …")
+        self.status.showMessage(f"Analysiere {Path(self.path).name} … (Scans werden per OCR gelesen, das kann dauern)")
         self.save_btn.setEnabled(False)
-        self.worker = Analyzer(self.path, self.ner_cb.isChecked(), self.org_cb.isChecked())
+        self.worker = Analyzer(self.path, self.ner_cb.isChecked(), self.org_cb.isChecked(),
+                               self.ocr_cb.isChecked())
         self.worker.done.connect(lambda t, f: self.show_results(t, f, manual))
         self.worker.failed.connect(lambda m: QMessageBox.critical(self, "Fehler", m))
         self.worker.start()
 
     def show_results(self, text: str, findings: list, manual: list[str]):
         self.text = text
+        if not text.strip():
+            QMessageBox.warning(self, "Kein Text gefunden",
+                                "Im Dokument wurde kein Text erkannt. Bei Scans bitte die Option "
+                                "„Texterkennung (OCR) erzwingen“ aktivieren oder Begriffe manuell hinzufügen.")
         self.list.blockSignals(True)
         self.list.clear()
         for f in detect.unique_terms(findings):
@@ -193,18 +203,23 @@ class MainWindow(QMainWindow):
         if not self.path:
             return
         src = Path(self.path)
-        default = str(src.with_name(f"{src.stem}_geschwaerzt{src.suffix}"))
-        dst, _ = QFileDialog.getSaveFileName(self, "Geschwärzt speichern", default, f"*{src.suffix}")
+        suffix = engine.output_suffix(self.path)
+        default = str(src.with_name(f"{src.stem}_geschwaerzt{suffix}"))
+        dst, _ = QFileDialog.getSaveFileName(self, "Geschwärzt speichern", default, f"*{suffix}")
         if not dst:
             return
         if Path(dst).resolve() == src.resolve():
             QMessageBox.warning(self, "Achtung", "Bitte nicht die Originaldatei überschreiben.")
             return
+        self.status.showMessage("Schwärze und speichere …")
+        QApplication.setOverrideCursor(QCursor(Qt.WaitCursor))
         try:
-            n = engine.redact(self.path, dst, self.selected_terms())
+            n = engine.redact(self.path, dst, self.selected_terms(), self.ocr_cb.isChecked())
         except Exception as e:  # noqa: BLE001
             QMessageBox.critical(self, "Fehler beim Speichern", str(e))
             return
+        finally:
+            QApplication.restoreOverrideCursor()
         self.status.showMessage(f"Gespeichert: {dst} ({n} Stellen geschwärzt)")
         QMessageBox.information(self, "Fertig", f"{n} Stellen geschwärzt.\n\n{dst}\n\n"
                                 "Bitte das Ergebnis vor der Weitergabe kurz prüfen.")
