@@ -1,0 +1,40 @@
+# SchwarzWerk
+
+Windows-Programm zum **lokalen Schwärzen** personenbezogener Daten in PDF- und Word-Dokumenten (.docx).
+Es werden **keine Daten ins Internet gesendet** – das Programm sperrt beim Start sogar aktiv jeden
+Netzwerkzugriff des eigenen Prozesses.
+
+## Was wird erkannt?
+Namen, Adressen (Straße + Hausnr.), PLZ + Ort, Telefon-/Mobilnummern, E-Mail, IBAN, Datumsangaben
+(z. B. Geburtsdatum), Steuer-ID/Ausweisnummern, Web-Adressen – optional Firmen/Organisationen.
+Namen und Orte erkennt ein lokales KI-Sprachmodell (spaCy, Deutsch), der Rest über feste Muster.
+Eigene Begriffe lassen sich zusätzlich hinzufügen; jeder Treffer kann per Haken ab-/angewählt werden.
+
+## Bedienung
+1. Dokument per Drag & Drop ins Fenster ziehen oder „Dokument öffnen“.
+2. Vorschau prüfen – schwarz markiert = wird geschwärzt.
+3. „Geschwärzt speichern…“ → Kopie wird gespeichert (`…_geschwaerzt.pdf/.docx`), das Original bleibt unverändert.
+
+**PDF:** Der Text wird echt entfernt (nicht nur überdeckt), Metadaten (Autor usw.) werden gelöscht.
+**Word:** Treffer werden durch `█████` ersetzt, Dokumenteigenschaften geleert.
+
+> Automatische Erkennung ist nie 100 % perfekt – das Ergebnis vor der Weitergabe kurz prüfen.
+> Gescannte PDFs (nur Bild, kein Text) werden derzeit nicht erkannt; alte .doc-Dateien vorher in Word als .docx speichern.
+
+## Installation
+**Fertige EXE:** Im GitHub-Reiter *Actions → Windows-Build* das Artefakt `SchwarzWerk-Windows` herunterladen,
+entpacken, `SchwarzWerk.exe` starten.
+
+**Selbst bauen (Windows, PowerShell, Python 3.12):**
+```powershell
+./build_windows.ps1
+```
+
+**Direkt aus dem Quellcode starten:**
+```powershell
+pip install -r requirements.txt
+python -m spacy download de_core_news_md
+python run.py
+```
+
+Tests: `pip install pytest && python -m pytest`
