@@ -4,7 +4,8 @@ python -m venv .venv
 .\.venv\Scripts\python -m pip install --upgrade pip
 .\.venv\Scripts\pip install -r requirements.txt pyinstaller
 .\.venv\Scripts\python -m spacy download de_core_news_md
-.\.venv\Scripts\pyinstaller --noconfirm --windowed --name SchwarzWerk `
+.\.venv\Scripts\python tools\make_icon.py SchwarzWerk.ico
+.\.venv\Scripts\pyinstaller --noconfirm --windowed --name SchwarzWerk --icon SchwarzWerk.ico `
   --collect-all de_core_news_md --collect-data spacy --collect-submodules spacy `
   --collect-all thinc --collect-all blis --collect-all srsly --collect-all cymem --collect-all preshed `
   --add-data "tessdata;tessdata" `

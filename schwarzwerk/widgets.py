@@ -1,0 +1,418 @@
+"""Bausteine der Oberfläche."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
+    QListWidget, QListWidgetItem, QMenu, QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout, QWidget,
+)
+
+from . import detect, theme
+
+ROLE_TERM = Qt.UserRole
+ROLE_GROUP = Qt.UserRole + 1
+MANUAL_GROUP = "Eigene Begriffe"
+GROUP_HINT = {
+    "Name": "Personennamen",
+    "Adresse": "Straße, Hausnummer, PLZ und Ort",
+    "Organisation": "Firmen, Kliniken, Schulen, Behörden …",
+    "Sonstiges": "Telefon, E-Mail, IBAN, Datum, Ausweis-/Steuernummern, Webadressen",
+}
+
+
+def color_dot(color: str, size: int = 10) -> QIcon:
+    from PySide6.QtGui import QPainter
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(QColor(color))
+    p.setPen(Qt.NoPen)
+    p.drawEllipse(0, 0, size, size)
+    p.end()
+    return QIcon(pm)
+
+
+# ---------------------------------------------------------------- Startbildschirm
+class WelcomePage(QWidget):
+    openRequested = Signal()
+    recentChosen = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        outer = QVBoxLayout(self)
+        outer.addStretch(1)
+        card = QFrame()
+        card.setObjectName("Card")
+        card.setMaximumWidth(620)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(36, 32, 36, 28)
+        lay.setSpacing(12)
+
+        icon = QLabel()
+        icon.setPixmap(theme.app_icon_pixmap(72))
+        icon.setAlignment(Qt.AlignCenter)
+        title = QLabel("Dokument schwärzen")
+        title.setObjectName("Title")
+        title.setAlignment(Qt.AlignCenter)
+        sub = QLabel("Ziehen Sie eine Datei in dieses Fenster oder wählen Sie sie aus.\n"
+                     "PDF · Word (.docx) · Scans und Fotos (JPG, PNG, TIFF)")
+        sub.setProperty("muted", True)
+        sub.setAlignment(Qt.AlignCenter)
+        btn = QPushButton("Datei auswählen …")
+        btn.setObjectName("Primary")
+        btn.setProperty("class", "Big")
+        btn.setMinimumHeight(40)
+        btn.clicked.connect(self.openRequested)
+        badge = QLabel("🔒  100 % offline – keine Daten verlassen diesen PC")
+        badge.setObjectName("Badge")
+        badge.setAlignment(Qt.AlignCenter)
+
+        for w in (icon, title, sub):
+            lay.addWidget(w)
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(btn)
+        row.addStretch()
+        lay.addLayout(row)
+        brow = QHBoxLayout()
+        brow.addStretch()
+        brow.addWidget(badge)
+        brow.addStretch()
+        lay.addLayout(brow)
+
+        self.recent_label = QLabel("Zuletzt geöffnet")
+        self.recent_label.setStyleSheet("font-weight:600; margin-top:10px;")
+        self.recent = QListWidget()
+        self.recent.setMaximumHeight(150)
+        self.recent.itemActivated.connect(lambda it: self.recentChosen.emit(it.data(Qt.UserRole)))
+        self.recent.itemClicked.connect(lambda it: self.recentChosen.emit(it.data(Qt.UserRole)))
+        lay.addWidget(self.recent_label)
+        lay.addWidget(self.recent)
+
+        h = QHBoxLayout()
+        h.addStretch()
+        h.addWidget(card, 10)
+        h.addStretch()
+        outer.addLayout(h)
+        outer.addStretch(2)
+
+    def set_recent(self, paths: list[str]):
+        self.recent.clear()
+        paths = [p for p in paths if Path(p).exists()]
+        for p in paths:
+            it = QListWidgetItem(f"{Path(p).name}    —    {Path(p).parent}")
+            it.setData(Qt.UserRole, p)
+            it.setToolTip(p)
+            self.recent.addItem(it)
+        self.recent_label.setVisible(bool(paths))
+        self.recent.setVisible(bool(paths))
+
+
+# ---------------------------------------------------------------- Schrittanzeige
+class StepIndicator(QWidget):
+    STEPS = ("Öffnen", "Prüfen", "Speichern")
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self.labels = []
+        for i, s in enumerate(self.STEPS):
+            lbl = QLabel()
+            self.labels.append(lbl)
+            lay.addWidget(lbl)
+            if i < len(self.STEPS) - 1:
+                sep = QLabel("›")
+                sep.setProperty("muted", True)
+                lay.addWidget(sep)
+        self.set_step(0)
+
+    def set_step(self, n: int):
+        c = theme.colors()
+        for i, (lbl, s) in enumerate(zip(self.labels, self.STEPS)):
+            done, cur = i < n, i == n
+            mark = "✓" if done else str(i + 1)
+            bg = theme.ACCENT if cur else ("#2f9e44" if done else c["border"])
+            fg = "white" if (cur or done) else c["muted"]
+            lbl.setText(f"<span style='background:{bg};color:{fg};border-radius:9px;'>&nbsp;{mark}&nbsp;</span>"
+                        f"&nbsp;<span style='color:{c['text'] if cur else c['muted']};"
+                        f"font-weight:{600 if cur else 400}'>{s}</span>")
+
+
+# ---------------------------------------------------------------- Fortschritt
+class ProgressBanner(QFrame):
+    cancelRequested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("Card")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 8, 12, 8)
+        self.label = QLabel()
+        self.bar = QProgressBar()
+        self.bar.setFixedHeight(8)
+        self.bar.setMinimumWidth(200)
+        self.cancel = QPushButton("Abbrechen")
+        self.cancel.clicked.connect(self.cancelRequested)
+        lay.addWidget(self.label, 1)
+        lay.addWidget(self.bar, 1)
+        lay.addWidget(self.cancel)
+        self.hide()
+
+    def start(self, text: str, cancellable: bool = True):
+        self.label.setText(text)
+        self.bar.setRange(0, 0)
+        self.cancel.setVisible(cancellable)
+        self.cancel.setEnabled(True)
+        self.show()
+
+    def update_progress(self, i: int, n: int, text: str):
+        self.bar.setRange(0, n)
+        self.bar.setValue(i)
+        self.label.setText(text)
+
+
+# ---------------------------------------------------------------- Miniaturen
+class ThumbList(QListWidget):
+    pageChosen = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setViewMode(QListWidget.IconMode)
+        self.setFlow(QListWidget.TopToBottom)
+        self.setWrapping(False)
+        self.setMovement(QListWidget.Static)
+        self.setIconSize(QSize(96, 130))
+        self.setSpacing(6)
+        self.setFixedWidth(128)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.currentRowChanged.connect(lambda r: r >= 0 and self.pageChosen.emit(r))
+
+    def set_pages(self, pixmaps: list[QPixmap]):
+        self.blockSignals(True)
+        self.clear()
+        for i, pm in enumerate(pixmaps):
+            it = QListWidgetItem(QIcon(self._framed(pm)), str(i + 1))
+            it.setTextAlignment(Qt.AlignHCenter)
+            self.addItem(it)
+        self.blockSignals(False)
+
+    @staticmethod
+    def _framed(pm: QPixmap) -> QPixmap:
+        from PySide6.QtGui import QPainter
+        sm = pm.scaled(92, 126, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        out = QPixmap(sm.width() + 4, sm.height() + 4)
+        out.fill(Qt.transparent)
+        p = QPainter(out)
+        p.fillRect(3, 3, sm.width(), sm.height(), QColor(0, 0, 0, 50))
+        p.drawPixmap(1, 1, sm)
+        p.setPen(QColor("#b8bec7"))
+        p.drawRect(1, 1, sm.width() - 1, sm.height() - 1)
+        p.end()
+        return out
+
+    def set_current(self, page: int):
+        self.blockSignals(True)
+        self.setCurrentRow(page)
+        self.blockSignals(False)
+
+
+# ---------------------------------------------------------------- Trefferbaum
+class FindingsTree(QTreeWidget):
+    """Gruppiert nach Kategorie. Haken an der Gruppe = Filter, Haken am Begriff = schwärzen."""
+    termToggled = Signal(str, bool)
+    groupToggled = Signal(str, bool)
+    termClicked = Signal(str)
+    termHovered = Signal(str)
+    categoryChange = Signal(str, str)   # Begriff, neue Kategorie
+    termRemove = Signal(str)
+
+    CAT_FOR_GROUP = {"Name": "PERSON", "Adresse": "ADRESSE", "Organisation": "ORG", "Sonstiges": "SONSTIGES"}
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setColumnCount(2)
+        self.setHeaderLabels(["Gefundene Daten", "Stellen"])
+        self.header().setStretchLastSection(False)
+        self.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.setRootIsDecorated(True)
+        self.setAnimated(True)
+        self.setMouseTracking(True)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._menu)
+        self.itemChanged.connect(self._changed)
+        self.itemClicked.connect(self._clicked)
+        self.itemEntered.connect(lambda it, _c: self.termHovered.emit(it.data(0, ROLE_TERM) or ""))
+        self._filter = ""
+        self._collapsed: set[str] = set()
+        self.itemCollapsed.connect(lambda it: self._collapsed.add(it.data(0, ROLE_GROUP)))
+        self.itemExpanded.connect(lambda it: self._collapsed.discard(it.data(0, ROLE_GROUP)))
+
+    def leaveEvent(self, e):
+        self.termHovered.emit("")
+        super().leaveEvent(e)
+
+    def populate(self, findings: dict[str, str], checked: dict[str, bool], groups_on: dict[str, bool],
+                 stats: dict[str, tuple[int, list[int]]], contexts: dict[str, str]):
+        self.blockSignals(True)
+        scroll = self.verticalScrollBar().value()
+        self.clear()
+        buckets: dict[str, list[str]] = {g: [] for g in list(detect.GROUPS) + [MANUAL_GROUP]}
+        for term, cat in findings.items():
+            buckets[detect.group_of(cat) or MANUAL_GROUP].append(term)
+        f = self._filter.casefold()
+        for g, terms in buckets.items():
+            if g == MANUAL_GROUP and not terms:
+                continue
+            terms = sorted(terms, key=str.casefold)
+            shown = [t for t in terms if f in t.casefold()]
+            top = QTreeWidgetItem([f"{g}", str(len(terms))])
+            top.setData(0, ROLE_GROUP, g)
+            top.setIcon(0, color_dot(theme.GROUP_COLORS.get(g if g != MANUAL_GROUP else None)))
+            font = top.font(0)
+            font.setBold(True)
+            top.setFont(0, font)
+            top.setToolTip(0, GROUP_HINT.get(g, "Von Ihnen hinzugefügte Begriffe"))
+            on = groups_on.get(g, True)
+            if g != MANUAL_GROUP:
+                top.setFlags(top.flags() | Qt.ItemIsUserCheckable)
+                top.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
+                if not on:
+                    top.setText(0, f"{g}  · aus")
+                    top.setToolTip(0, "Diese Kategorie wird nicht geschwärzt")
+            self.addTopLevelItem(top)
+            for t in shown:
+                n, pages = stats.get(t, (0, []))
+                ch = QTreeWidgetItem([t, str(n) if n else "–"])
+                ch.setData(0, ROLE_TERM, t)
+                ch.setFlags(ch.flags() | Qt.ItemIsUserCheckable)
+                ch.setCheckState(0, Qt.Checked if checked.get(t) else Qt.Unchecked)
+                if not on:
+                    ch.setDisabled(True)
+                cat = findings[t]
+                tip = f"Kategorie: {detect.CATEGORIES.get(cat, cat)}"
+                if pages:
+                    tip += f"\nSeite(n): {', '.join(str(p + 1) for p in pages[:12])}"
+                else:
+                    tip += "\nNicht als ganzes Wort auf den Seiten gefunden"
+                if t in contexts:
+                    tip += f"\n\n… {contexts[t]} …"
+                ch.setToolTip(0, tip)
+                ch.setToolTip(1, f"{n} Stelle(n)")
+                if not n:
+                    ch.setForeground(1, QColor("#e03131"))
+                top.addChild(ch)
+            top.setExpanded(g not in self._collapsed)
+        self.verticalScrollBar().setValue(scroll)
+        self.blockSignals(False)
+
+    def set_filter_text(self, text: str):
+        self._filter = text
+
+    def _changed(self, it: QTreeWidgetItem, col: int):
+        if col != 0:
+            return
+        on = it.checkState(0) == Qt.Checked
+        if it.data(0, ROLE_TERM):
+            self.termToggled.emit(it.data(0, ROLE_TERM), on)
+        elif it.data(0, ROLE_GROUP):
+            self.groupToggled.emit(it.data(0, ROLE_GROUP), on)
+
+    def _clicked(self, it: QTreeWidgetItem, _col: int):
+        if it.data(0, ROLE_TERM):
+            self.termClicked.emit(it.data(0, ROLE_TERM))
+
+    def term_menu(self, term: str, cat: str, checked: bool) -> QMenu:
+        m = QMenu(self)
+        m.addAction("Nicht schwärzen" if checked else "Schwärzen",
+                    lambda: self.termToggled.emit(term, not checked))
+        sub = m.addMenu("Kategorie ändern")
+        for g, c in self.CAT_FOR_GROUP.items():
+            a = sub.addAction(color_dot(theme.GROUP_COLORS[g]), g, lambda c=c: self.categoryChange.emit(term, c))
+            a.setEnabled(detect.group_of(cat) != g)
+        m.addSeparator()
+        m.addAction("Aus der Liste entfernen", lambda: self.termRemove.emit(term))
+        return m
+
+    def _menu(self, pos):
+        it = self.itemAt(pos)
+        if not it or not it.data(0, ROLE_TERM):
+            return
+        self.contextRequested(it.data(0, ROLE_TERM), self.viewport().mapToGlobal(pos))
+
+    def contextRequested(self, term: str, gpos):  # wird vom Hauptfenster ersetzt
+        pass
+
+
+# ---------------------------------------------------------------- Dialoge
+class SettingsDialog(QDialog):
+    def __init__(self, parent, values: dict, nlp_ok: bool, ocr_ok: bool):
+        super().__init__(parent)
+        self.setWindowTitle("Einstellungen")
+        self.setMinimumWidth(460)
+        form = QFormLayout()
+        form.setVerticalSpacing(12)
+        self.ner = QCheckBox("Namen, Orte und Organisationen per KI erkennen")
+        self.ner.setChecked(values["ner"] and nlp_ok)
+        self.ner.setEnabled(nlp_ok)
+        self.ner.setToolTip("Lokales Sprachmodell (spaCy). Ohne: nur Muster wie Telefon, E-Mail, IBAN …")
+        self.ocr = QCheckBox("Texterkennung (OCR) auf allen PDF-Seiten erzwingen")
+        self.ocr.setChecked(values["ocr"])
+        self.ocr.setEnabled(ocr_ok)
+        self.ocr.setToolTip("Reine Scans werden immer automatisch erkannt. Nur für gemischte Seiten nötig "
+                            "(Text + eingescannte Bereiche). Langsamer.")
+        self.theme = QComboBox()
+        self.theme.addItems(["Wie Windows", "Hell", "Dunkel"])
+        self.theme.setCurrentIndex(["system", "light", "dark"].index(values["theme"]))
+        self.recent = QCheckBox("Zuletzt geöffnete Dateien merken")
+        self.recent.setChecked(values["recent"])
+        self.recent.setToolTip("Nur Dateipfade, lokal auf diesem PC gespeichert.")
+        form.addRow("Erkennung:", self.ner)
+        form.addRow("", self.ocr)
+        form.addRow("Design:", self.theme)
+        form.addRow("Verlauf:", self.recent)
+        note = QLabel("🔒 Alle Einstellungen und Verarbeitungen bleiben auf diesem PC.")
+        note.setProperty("muted", True)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Cancel).setText("Abbrechen")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addLayout(form)
+        lay.addSpacing(8)
+        lay.addWidget(note)
+        lay.addWidget(bb)
+
+    def values(self) -> dict:
+        return {"ner": self.ner.isChecked(), "ocr": self.ocr.isChecked(),
+                "theme": ["system", "light", "dark"][self.theme.currentIndex()], "recent": self.recent.isChecked()}
+
+
+SHORTCUTS = [
+    ("Strg+O", "Dokument öffnen"),
+    ("Strg+S", "Geschwärzt speichern"),
+    ("Strg+Z / Strg+Y", "Rückgängig / Wiederholen"),
+    ("B", "Werkzeug „Bereich schwärzen“ ein/aus"),
+    ("Esc", "Bereichs-Werkzeug beenden"),
+    ("O", "Original / geschwärzte Ansicht umschalten"),
+    ("Strg+Mausrad, Strg + / Strg −", "Zoomen"),
+    ("Strg+0", "Seitenbreite"),
+    ("Strg+F", "Trefferliste durchsuchen"),
+    ("Bild ↑ / Bild ↓", "Vorherige / nächste Seite"),
+    ("Klick auf Balken", "Stelle schwärzen / nicht schwärzen"),
+    ("Rechtsklick auf Balken", "Optionen (Kategorie ändern, entfernen …)"),
+    ("Rechtsklick auf Bereich", "Bereich entfernen"),
+    ("F1", "Diese Übersicht"),
+]
+
+
+def shortcuts_html() -> str:
+    rows = "".join(f"<tr><td style='padding:3px 16px 3px 0'><b>{k}</b></td><td>{v}</td></tr>" for k, v in SHORTCUTS)
+    return f"<table>{rows}</table>"

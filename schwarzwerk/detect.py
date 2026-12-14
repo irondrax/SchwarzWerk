@@ -15,6 +15,7 @@ CATEGORIES = {
     "STEUER": "Steuer-/Ausweis-Nr.",
     "URL": "Web-Adresse",
     "ORG": "Organisation",
+    "SONSTIGES": "Sonstiges",
     "MANUELL": "Manuell",
 }
 
@@ -38,7 +39,7 @@ GROUPS: dict[str, list[str]] = {
     "Name": ["PERSON"],
     "Adresse": ["ADRESSE", "ORT"],
     "Organisation": ["ORG"],
-    "Sonstiges": ["TELEFON", "EMAIL", "IBAN", "DATUM", "STEUER", "URL"],
+    "Sonstiges": ["TELEFON", "EMAIL", "IBAN", "DATUM", "STEUER", "URL", "SONSTIGES"],
 }
 
 

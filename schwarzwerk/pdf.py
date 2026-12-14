@@ -144,13 +144,18 @@ class Analysis:
         return len(boxes)
 
 
+class AnalysisCancelled(Exception):
+    """Vom Benutzer abgebrochen."""
+
+
 def analyze(path: str, force_ocr: bool = False, progress=None) -> Analysis:
+    """progress(seite, anzahl) -> False bricht die Analyse ab."""
     td = tessdata_dir()
     an = Analysis(path)
     with open_doc(path) as doc:
         for pno, page in enumerate(doc):
-            if progress:
-                progress(pno + 1, len(doc))
+            if progress and progress(pno + 1, len(doc)) is False:
+                raise AnalysisCancelled()
             use_ocr = bool(td) and (force_ocr or _needs_ocr(page))
             tp = (page.get_textpage_ocr(language=OCR_LANG, dpi=OCR_DPI, full=True, tessdata=td)
                   if use_ocr else page.get_textpage())
