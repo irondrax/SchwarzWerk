@@ -1,0 +1,105 @@
+"""Update-Funktion: prüft GitHub-Releases, lädt das ZIP, prüft SHA-256 und installiert.
+
+Es wird nur die Versionsabfrage/der Download durchgeführt – keine Dokumentdaten verlassen den PC.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import __version__
+from .offline import allow_update_hosts
+
+REPO = "irondrax/SchwarzWerk"
+API = f"https://api.github.com/repos/{REPO}/releases/latest"
+ASSET = "SchwarzWerk-Windows.zip"
+HEADERS = {"User-Agent": "SchwarzWerk-Updater", "Accept": "application/vnd.github+json"}
+
+
+@dataclass
+class UpdateInfo:
+    version: str
+    notes: str
+    zip_url: str
+    sha_url: str | None
+
+
+def _ver(v: str) -> tuple:
+    return tuple(int(p) if p.isdigit() else 0 for p in v.lstrip("vV").split("."))
+
+
+def _get(url: str, timeout: int = 30) -> bytes:
+    with allow_update_hosts():
+        req = urllib.request.Request(url, headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
+            return r.read()
+
+
+def check() -> UpdateInfo | None:
+    """Neuere Version zurückgeben oder None."""
+    try:
+        data = json.loads(_get(API))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:  # noch kein Release veröffentlicht
+            return None
+        raise
+    tag = data.get("tag_name", "")
+    if _ver(tag) <= _ver(__version__):
+        return None
+    assets = {a["name"]: a["browser_download_url"] for a in data.get("assets", [])}
+    if ASSET not in assets:
+        return None
+    return UpdateInfo(tag.lstrip("vV"), data.get("body") or "", assets[ASSET], assets.get(ASSET + ".sha256"))
+
+
+def is_frozen() -> bool:
+    return getattr(sys, "frozen", False)
+
+
+def download_and_install(info: UpdateInfo) -> None:
+    """Lädt das Update, prüft die Prüfsumme und startet ein Hilfsskript, das nach dem
+    Beenden des Programms die Dateien ersetzt und SchwarzWerk neu startet."""
+    if not is_frozen():
+        raise RuntimeError("Automatische Updates sind nur in der installierten EXE-Version möglich.")
+    if not info.sha_url:
+        raise RuntimeError("Das Release enthält keine Prüfsumme – Update aus Sicherheitsgründen abgebrochen.")
+    blob = _get(info.zip_url, timeout=300)
+    expected = _get(info.sha_url).decode().split()[0].lower()
+    if hashlib.sha256(blob).hexdigest().lower() != expected:
+        raise RuntimeError("Prüfsumme stimmt nicht – Download beschädigt oder manipuliert. Update abgebrochen.")
+
+    tmp = Path(tempfile.mkdtemp(prefix="schwarzwerk_update_"))
+    zpath = tmp / ASSET
+    zpath.write_bytes(blob)
+    new_dir = tmp / "neu"
+    with zipfile.ZipFile(zpath) as z:
+        for name in z.namelist():  # Schutz vor Pfad-Tricks im ZIP
+            if name.startswith(("/", "\\")) or ".." in Path(name).parts:
+                raise RuntimeError("Ungültiger Inhalt im Update-Paket.")
+        z.extractall(new_dir)
+    if not (new_dir / "SchwarzWerk.exe").exists():
+        raise RuntimeError("Update-Paket unvollständig (SchwarzWerk.exe fehlt).")
+
+    app_dir = Path(sys.executable).parent
+    script = tmp / "update.cmd"
+    script.write_text(
+        "@echo off\r\n"
+        f"title SchwarzWerk wird aktualisiert\r\n"
+        f":warten\r\n"
+        f'tasklist /FI "PID eq {os.getpid()}" | find "{os.getpid()}" >nul && (timeout /t 1 >nul & goto warten)\r\n'
+        f'robocopy "{new_dir}" "{app_dir}" /MIR /R:5 /W:1 /NFL /NDL /NJH /NJS >nul\r\n'
+        f'start "" "{app_dir / "SchwarzWerk.exe"}"\r\n'
+        f'rmdir /s /q "{tmp}"\r\n',
+        encoding="mbcs" if os.name == "nt" else "utf-8",
+    )
+    subprocess.Popen(["cmd", "/c", str(script)], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                     close_fds=True)

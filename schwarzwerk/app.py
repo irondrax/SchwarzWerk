@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from . import __version__, detect, engine, pdf
+from . import __version__, detect, engine, pdf, updater
 from .offline import block_network
 
 FILTER = ("Dokumente (*.pdf *.docx *.png *.jpg *.jpeg *.tif *.tiff *.bmp);;PDF (*.pdf);;Word (*.docx);;"
@@ -33,6 +33,33 @@ class Analyzer(QThread):
         try:
             text = engine.extract_text(self.path, self.force_ocr)
             self.done.emit(text, detect.detect(text, self.use_ner, self.include_org))
+        except Exception as e:  # noqa: BLE001
+            self.failed.emit(str(e))
+
+
+class UpdateChecker(QThread):
+    result = Signal(object)
+    failed = Signal(str)
+
+    def run(self):
+        try:
+            self.result.emit(updater.check())
+        except Exception as e:  # noqa: BLE001
+            self.failed.emit(str(e))
+
+
+class UpdateInstaller(QThread):
+    ok = Signal()
+    failed = Signal(str)
+
+    def __init__(self, info):
+        super().__init__()
+        self.info = info
+
+    def run(self):
+        try:
+            updater.download_and_install(self.info)
+            self.ok.emit()
         except Exception as e:  # noqa: BLE001
             self.failed.emit(str(e))
 
@@ -69,6 +96,10 @@ class MainWindow(QMainWindow):
         for w in (open_btn, self.ner_cb, self.org_cb, self.ocr_cb):
             top.addWidget(w)
         top.addStretch()
+        self.upd_btn = QPushButton("🔄 Updates")
+        self.upd_btn.setToolTip("Fragt bei GitHub nach einer neuen Version. Es werden keine Dokumentdaten gesendet.")
+        self.upd_btn.clicked.connect(self.check_updates)
+        top.addWidget(self.upd_btn)
         top.addWidget(self.save_btn)
 
         self.preview = QTextBrowser()
@@ -104,6 +135,51 @@ class MainWindow(QMainWindow):
 
         act = QAction("Öffnen", self, shortcut="Ctrl+O", triggered=self.open_dialog)
         self.addAction(act)
+
+    # --- Updates ---
+    def check_updates(self):
+        if QMessageBox.question(
+                self, "Nach Updates suchen",
+                "SchwarzWerk fragt jetzt bei GitHub (github.com) nach einer neuen Version.\n"
+                "Dabei werden KEINE Dokumente oder Inhalte übertragen.\n\nFortfahren?") != QMessageBox.Yes:
+            return
+        self.upd_btn.setEnabled(False)
+        self.status.showMessage("Suche nach Updates …")
+        self._upd = UpdateChecker()
+        self._upd.result.connect(self._update_found)
+        self._upd.failed.connect(lambda m: self._update_error(f"Update-Prüfung fehlgeschlagen:\n{m}"))
+        self._upd.start()
+
+    def _update_error(self, msg: str):
+        self.upd_btn.setEnabled(True)
+        self.status.showMessage("Bereit.")
+        QMessageBox.warning(self, "Update", msg)
+
+    def _update_found(self, info):
+        self.upd_btn.setEnabled(True)
+        self.status.showMessage("Bereit.")
+        if info is None:
+            QMessageBox.information(self, "Update", f"Sie verwenden die neueste Version ({__version__}).")
+            return
+        if not updater.is_frozen():
+            QMessageBox.information(self, "Update", f"Version {info.version} ist verfügbar.\n"
+                                    "Bitte die neue Version von GitHub herunterladen.")
+            return
+        if QMessageBox.question(self, "Update verfügbar",
+                                f"Version {info.version} ist verfügbar (installiert: {__version__}).\n\n"
+                                f"{info.notes[:800]}\n\nJetzt herunterladen und installieren? "
+                                "SchwarzWerk wird dazu neu gestartet.") != QMessageBox.Yes:
+            return
+        self.upd_btn.setEnabled(False)
+        self.status.showMessage("Lade Update herunter …")
+        self._inst = UpdateInstaller(info)
+        self._inst.ok.connect(self._update_ready)
+        self._inst.failed.connect(lambda m: self._update_error(f"Update fehlgeschlagen:\n{m}"))
+        self._inst.start()
+
+    def _update_ready(self):
+        QMessageBox.information(self, "Update", "Update geprüft und bereit. SchwarzWerk startet jetzt neu.")
+        QApplication.quit()
 
     # --- Drag & Drop ---
     def dragEnterEvent(self, e):

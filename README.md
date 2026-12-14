@@ -49,3 +49,9 @@ Tests: `pip install pytest && python -m pytest`
 ## Neues Release erstellen
 Version in `schwarzwerk/__init__.py` erhöhen und einen Commit mit `[release]` in der Nachricht pushen –
 GitHub Actions baut die EXE, testet sie und veröffentlicht sie als Release (`SchwarzWerk-Windows.zip`).
+
+## Updates
+Button **„🔄 Updates“**: fragt – nur auf Knopfdruck und nach Bestätigung – bei GitHub nach einer neuen Version.
+Es werden dabei keine Dokumente oder Inhalte übertragen; die Netzwerksperre gibt ausschließlich die
+GitHub-Server (und ggf. den System-Proxy) frei, und nur für die Dauer der Prüfung.
+Das Update wird per SHA-256-Prüfsumme kontrolliert, danach ersetzt SchwarzWerk seine Dateien und startet neu.
