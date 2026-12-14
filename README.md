@@ -45,3 +45,7 @@ python run.py
 ```
 
 Tests: `pip install pytest && python -m pytest`
+
+## Neues Release erstellen
+Version in `schwarzwerk/__init__.py` erhöhen und einen Commit mit `[release]` in der Nachricht pushen –
+GitHub Actions baut die EXE, testet sie und veröffentlicht sie als Release (`SchwarzWerk-Windows.zip`).
