@@ -1,6 +1,6 @@
 # Änderungen
 
-## 0.4.0
+## 0.4.0 (14.12.2026)
 - Neues Design im Windows-11-Stil, hell/dunkel (folgt Windows), eigenes App-Icon.
 - Startbildschirm mit Drop-Zone und „Zuletzt geöffnet“; Schrittanzeige Öffnen › Prüfen › Speichern.
 - Fortschrittsanzeige mit Abbrechen; Speichern im Hintergrund, danach „Datei/Ordner öffnen“.
