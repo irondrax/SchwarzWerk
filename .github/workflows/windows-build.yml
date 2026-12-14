@@ -2,7 +2,8 @@ name: Windows-Build
 on:
   push:
     branches: ["**"]
-    tags: ["v*"]
+  release:
+    types: [published]
   workflow_dispatch:
 permissions:
   contents: write
@@ -37,13 +38,8 @@ jobs:
           name: SchwarzWerk-Windows
           path: SchwarzWerk-Windows.zip
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
           files: SchwarzWerk-Windows.zip
-          name: SchwarzWerk ${{ github.ref_name }}
-          body: |
-            **SchwarzWerk** – lokales Schwärzen personenbezogener Daten (PDF, Word, Scans/Bilder mit OCR). Arbeitet komplett offline.
-
-            **Installation:** `SchwarzWerk-Windows.zip` herunterladen, entpacken, `SchwarzWerk.exe` starten.
-            Windows SmartScreen kann warnen, da die EXE nicht signiert ist → „Weitere Informationen“ → „Trotzdem ausführen“.
+          tag_name: ${{ github.event.release.tag_name }}
