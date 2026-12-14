@@ -1,6 +1,9 @@
 """Gemeinsame Schnittstelle für alle Dateitypen."""
 from __future__ import annotations
 
+import os
+import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import docx_redact, pdf
@@ -19,6 +22,69 @@ def output_suffix(path: str) -> str:
     """Bilder werden als PDF gespeichert."""
     ext = Path(path).suffix.lower()
     return ".pdf" if ext in pdf.IMAGE_EXT else ext
+
+
+def docx_to_pdf(path: str) -> str | None:
+    """Word-Datei mit lokal installiertem Microsoft Word in ein temporäres PDF umwandeln (nur Ansicht).
+    Ohne Word (oder außerhalb von Windows) -> None."""
+    if os.name != "nt":
+        return None
+    try:
+        import pythoncom
+        import win32com.client
+    except ImportError:
+        return None
+    out = os.path.join(tempfile.mkdtemp(prefix="schwarzwerk_"), Path(path).stem + ".pdf")
+    pythoncom.CoInitialize()
+    word = None
+    try:
+        word = win32com.client.DispatchEx("Word.Application")
+        word.Visible = False
+        word.DisplayAlerts = 0
+        doc = word.Documents.Open(str(Path(path).resolve()), ReadOnly=True, AddToRecentFiles=False)
+        doc.SaveAs2(out, FileFormat=17)  # wdFormatPDF
+        doc.Close(False)
+        return out
+    except Exception:
+        return None
+    finally:
+        if word is not None:
+            try:
+                word.Quit()
+            except Exception:
+                pass
+        pythoncom.CoUninitialize()
+
+
+@dataclass
+class Document:
+    path: str
+    text: str
+    view_pdf: str | None          # Datei für die Seitenansicht (None = nur Textansicht)
+    analysis: pdf.Analysis | None  # Wortpositionen der Seitenansicht
+
+    @property
+    def is_pdf_like(self) -> bool:
+        return handler(self.path) is pdf
+
+    def boxes(self, terms: list[str]):
+        return self.analysis.find_boxes(terms) if self.analysis else []
+
+    def redact(self, dst: str, terms: list[str], areas=None) -> int:
+        if self.is_pdf_like:
+            return self.analysis.redact(dst, terms, areas)
+        return docx_redact.redact(self.path, dst, terms)
+
+
+def load(path: str, force_ocr: bool = False, progress=None) -> Document:
+    h = handler(path)
+    if h is pdf:
+        an = pdf.analyze(path, force_ocr, progress)
+        return Document(path, an.text, path, an)
+    text = docx_redact.extract_text(path)
+    view = docx_to_pdf(path)
+    an = pdf.analyze(view) if view else None
+    return Document(path, text, view, an)
 
 
 def extract_text(path: str, force_ocr: bool = False) -> str:

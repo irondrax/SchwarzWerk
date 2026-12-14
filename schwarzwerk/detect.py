@@ -33,9 +33,31 @@ PATTERNS: list[tuple[str, re.Pattern]] = [
     ("STEUER", re.compile(r"\b(?:\d{2}\s?\d{3}\s?\d{3}\s?\d{3}|\d{2,3}/\d{3}/\d{4,5}|[CFGHJKLMNPRTVWXYZ][CFGHJKLMNPRTVWXYZ0-9]{8})\b")),
 ]
 
+# Filter-Gruppen in der Oberfläche
+GROUPS: dict[str, list[str]] = {
+    "Name": ["PERSON"],
+    "Adresse": ["ADRESSE", "ORT"],
+    "Organisation": ["ORG"],
+    "Sonstiges": ["TELEFON", "EMAIL", "IBAN", "DATUM", "STEUER", "URL"],
+}
+
+
+def group_of(category: str) -> str | None:
+    for g, cats in GROUPS.items():
+        if category in cats:
+            return g
+    return None  # MANUELL: immer aktiv
+
+
 # Wörter, die das NER-Modell häufig fälschlich als Person/Ort markiert
 _STOP = {"Sehr", "Herr", "Frau", "Datum", "Betreff", "Seite", "Mit", "Ihr", "Ihre", "Tel", "Telefon",
-         "Fax", "Mobil", "Handy", "E-Mail", "Email", "Anschrift", "Adresse", "IBAN", "BIC", "Kontakt"}
+         "Fax", "Mobil", "Handy", "E-Mail", "Email", "Anschrift", "Adresse", "IBAN", "BIC", "Kontakt",
+         "Mutter", "Vater", "Eltern", "Kind", "Kinder", "Geschwister", "Patient", "Patientin", "Arzt", "Ärztin",
+         "Anamnese", "Diagnose", "Befund", "Therapie", "Störung", "Achse", "Stufe", "Medikation", "Keine",
+         "Aufnahme", "Entlassung", "Behandlung", "Behandlungsziele", "Ergotherapie", "Heilpädagogik",
+         "Psychotherapie", "Kindergarten", "Schule", "Geburt", "Schwangerschaft", "Spiel", "Interessen",
+         "Freizeit", "Sehr", "Geehrte", "Geehrter", "Liebe", "Lieber", "Grüße", "Unterschrift"}
+_STOP_CF = {w.casefold() for w in _STOP}
 
 
 @dataclass(frozen=True)
@@ -76,7 +98,23 @@ def nlp_available() -> bool:
     return _load_nlp() is not None
 
 
-def detect(text: str, use_ner: bool = True, include_org: bool = False,
+def _plausible_entity(val: str) -> bool:
+    """Filtert OCR-Bruchstücke und Fachbegriffe, die das Sprachmodell fälschlich meldet."""
+    words = val.split()
+    if not words or len(val) < 3 or not val[0].isupper():
+        return False
+    if val.casefold() in _STOP_CF or all(w.strip(".,:;").casefold() in _STOP_CF for w in words):
+        return False
+    if sum(c.isalpha() for c in val) < 0.7 * len(val.replace(" ", "")):
+        return False  # viele Sonderzeichen/Ziffern = OCR-Müll
+    if any(len(w.strip(".,:;-")) < 2 for w in words):
+        return False
+    if val.endswith("-") or val.startswith("-"):
+        return False  # abgetrenntes Wortstück
+    return True
+
+
+def detect(text: str, use_ner: bool = True, include_org: bool = True,
            extra_terms: list[str] | None = None) -> list[Finding]:
     found: list[Finding] = []
     for cat, pat in PATTERNS:
@@ -96,7 +134,7 @@ def detect(text: str, use_ner: bool = True, include_org: bool = False,
                 if not cat or (cat == "ORG" and not include_org):
                     continue
                 val = ent.text.strip(" .,;:-\n")
-                if len(val) < 3 or val in _STOP or not val[0].isupper():
+                if not _plausible_entity(val):
                     continue
                 found.append(Finding(val, cat, chunk_start + ent.start_char,
                                      chunk_start + ent.start_char + len(val)))

@@ -12,9 +12,20 @@ Namen und Orte erkennt ein lokales KI-Sprachmodell (spaCy, Deutsch), der Rest ü
 Eigene Begriffe lassen sich zusätzlich hinzufügen; jeder Treffer kann per Haken ab-/angewählt werden.
 
 ## Bedienung
-1. Dokument per Drag & Drop ins Fenster ziehen oder „Dokument öffnen“.
-2. Vorschau prüfen – schwarz markiert = wird geschwärzt.
+1. Dokument per Drag & Drop ins Fenster ziehen oder „Dokument öffnen“ – die Seiten werden sofort
+   **originalgetreu** angezeigt (Zoom: Strg+Mausrad, „Seitenbreite“).
+2. Nach der Analyse liegen schwarze Balken über den gefundenen Stellen.
+   - **Filter** Name / Adresse / Organisation / Sonstiges: ganze Kategorien ein- oder ausschalten.
+   - Einzelne Treffer per Haken in der Liste oder per **Klick auf den Balken** ab-/anwählen
+     (abgewählt = rot gestrichelter Rahmen). Klick auf einen Listeneintrag springt zur Stelle.
+   - „👁 Original zeigen“ blendet die Balken aus und zeigt die Fundstellen nur umrandet.
+   - **„▭ Bereich schwärzen“**: Rechteck mit der Maus ziehen (z. B. Unterschrift, Stempel, Foto oder
+     von der OCR nicht erkannter Text). Rechtsklick auf den Bereich entfernt ihn.
 3. „Geschwärzt speichern…“ → Kopie wird gespeichert (`…_geschwaerzt.pdf/.docx`), das Original bleibt unverändert.
+
+Geschwärzt werden immer **nur ganze Wörter** – nie einzelne Buchstaben innerhalb eines Wortes.
+Word-Dateien werden originalgetreu angezeigt, wenn Microsoft Word installiert ist (lokale Umwandlung,
+nichts verlässt den PC); sonst erscheint eine Textansicht.
 
 **PDF:** Der Text wird echt entfernt (nicht nur überdeckt), Metadaten (Autor usw.) werden gelöscht.
 **Word:** Treffer werden durch `█████` ersetzt, Dokumenteigenschaften geleert.

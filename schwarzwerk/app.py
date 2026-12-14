@@ -6,33 +6,42 @@ import re
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QAction, QCursor
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QCursor
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget,
-    QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QSplitter, QTextBrowser,
+    QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QSplitter, QStackedWidget, QTextBrowser,
     QVBoxLayout, QWidget,
 )
 
 from . import __version__, detect, engine, pdf, updater
 from .offline import block_network
+from .preview import PageView
 
 FILTER = ("Dokumente (*.pdf *.docx *.png *.jpg *.jpeg *.tif *.tiff *.bmp);;PDF (*.pdf);;Word (*.docx);;"
           "Scans/Bilder (*.png *.jpg *.jpeg *.tif *.tiff *.bmp)")
+GROUP_COLORS = {"Name": "#d9480f", "Adresse": "#1971c2", "Organisation": "#7048e8",
+                "Sonstiges": "#2b8a3e", None: "#495057"}
+STYLE = """
+QPushButton[filter="true"] { border: 1px solid #adb5bd; border-radius: 12px; padding: 4px 12px;
+                             background: #f1f3f5; color: #495057; }
+QPushButton[filter="true"]:checked { background: #212529; color: white; border-color: #212529; }
+"""
 
 
 class Analyzer(QThread):
-    done = Signal(str, list)
+    done = Signal(object, list)
+    progress = Signal(int, int)
     failed = Signal(str)
 
-    def __init__(self, path: str, use_ner: bool, include_org: bool, force_ocr: bool):
+    def __init__(self, path: str, use_ner: bool, force_ocr: bool):
         super().__init__()
-        self.path, self.use_ner, self.include_org, self.force_ocr = path, use_ner, include_org, force_ocr
+        self.path, self.use_ner, self.force_ocr = path, use_ner, force_ocr
 
     def run(self):
         try:
-            text = engine.extract_text(self.path, self.force_ocr)
-            self.done.emit(text, detect.detect(text, self.use_ner, self.include_org))
+            doc = engine.load(self.path, self.force_ocr, lambda i, n: self.progress.emit(i, n))
+            self.done.emit(doc, detect.detect(doc.text, self.use_ner))
         except Exception as e:  # noqa: BLE001
             self.failed.emit(str(e))
 
@@ -64,66 +73,133 @@ class UpdateInstaller(QThread):
             self.failed.emit(str(e))
 
 
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"SchwarzWerk {__version__} – lokal & offline")
-        self.resize(1100, 720)
+        self.resize(1280, 820)
         self.setAcceptDrops(True)
+        self.setStyleSheet(STYLE)
         self.path: str | None = None
-        self.text = ""
+        self.doc: engine.Document | None = None
+        self.findings: dict[str, str] = {}   # Begriff -> Kategorie
+        self.checked: dict[str, bool] = {}   # Begriff -> wird geschwärzt
+        self.areas: list[tuple[int, object]] = []  # manuell gezogene Bereiche
         self.worker: Analyzer | None = None
 
+        # --- obere Leiste ---
         open_btn = QPushButton("📂 Dokument öffnen…")
         open_btn.clicked.connect(self.open_dialog)
         self.save_btn = QPushButton("💾 Geschwärzt speichern…")
         self.save_btn.setEnabled(False)
+        self.save_btn.setStyleSheet("font-weight:bold; padding:5px 14px;")
         self.save_btn.clicked.connect(self.save)
-        add_btn = QPushButton("＋ Begriff hinzufügen")
-        add_btn.clicked.connect(self.add_term)
-        self.ner_cb = QCheckBox("Namen/Orte per KI erkennen (lokal)")
+        self.ner_cb = QCheckBox("Namen/Orte/Firmen per KI erkennen (lokal)")
         self.ner_cb.setChecked(detect.nlp_available())
         self.ner_cb.setEnabled(detect.nlp_available())
-        self.org_cb = QCheckBox("Firmen/Organisationen")
-        self.ocr_cb = QCheckBox("Texterkennung (OCR) auf allen PDF-Seiten erzwingen")
+        self.ner_cb.toggled.connect(self.redetect)
+        self.ocr_cb = QCheckBox("Texterkennung (OCR) auf allen Seiten erzwingen")
         self.ocr_cb.setToolTip("Gescannte Seiten werden automatisch per OCR gelesen. Diese Option erzwingt OCR\n"
                                "auch für gemischte Seiten (Text + eingescannte Bereiche). Langsamer.")
         self.ocr_cb.setEnabled(pdf.ocr_available())
-        for cb in (self.ner_cb, self.org_cb, self.ocr_cb):
-            cb.toggled.connect(self.reanalyze)
-
-        top = QHBoxLayout()
-        for w in (open_btn, self.ner_cb, self.org_cb, self.ocr_cb):
-            top.addWidget(w)
-        top.addStretch()
+        self.ocr_cb.toggled.connect(self.reanalyze)
         self.upd_btn = QPushButton("🔄 Updates")
         self.upd_btn.setToolTip("Fragt bei GitHub nach einer neuen Version. Es werden keine Dokumentdaten gesendet.")
         self.upd_btn.clicked.connect(self.check_updates)
+        top = QHBoxLayout()
+        for w in (open_btn, self.ner_cb, self.ocr_cb):
+            top.addWidget(w)
+        top.addStretch()
         top.addWidget(self.upd_btn)
         top.addWidget(self.save_btn)
 
-        self.preview = QTextBrowser()
-        self.preview.setPlaceholderText("Dokument hierher ziehen oder „Dokument öffnen“ wählen.")
+        # --- Ansicht ---
+        self.view = PageView()
+        self.view.boxClicked.connect(self.toggle_term)
+        self.view.areaAdded.connect(self.add_area)
+        self.view.areaRemoved.connect(self.remove_area)
+        self.textview = QTextBrowser()
+        self.placeholder = QLabel("Dokument hierher ziehen\noder „Dokument öffnen“ wählen.\n\n"
+                                  "PDF · Word · Scans (JPG, PNG, TIFF)")
+        self.placeholder.setAlignment(Qt.AlignCenter)
+        self.placeholder.setStyleSheet("font-size:18px; color:#868e96; border:2px dashed #ced4da;")
+        self.stack = QStackedWidget()
+        for w in (self.placeholder, self.view, self.textview):
+            self.stack.addWidget(w)
+
+        self.mode_btn = QPushButton("👁 Original zeigen")
+        self.mode_btn.setCheckable(True)
+        self.mode_btn.toggled.connect(self.toggle_view_mode)
+        self.area_btn = QPushButton("▭ Bereich schwärzen")
+        self.area_btn.setCheckable(True)
+        self.area_btn.setToolTip("Mit der Maus ein Rechteck über die Seite ziehen, um einen Bereich zu schwärzen\n"
+                                 "(z. B. Unterschrift, Stempel, Foto, nicht erkannter Text). Rechtsklick entfernt ihn.")
+        self.area_btn.toggled.connect(self.view.set_area_mode)
+        zoom_out, zoom_in, fit = QPushButton("−"), QPushButton("+"), QPushButton("Seitenbreite")
+        zoom_out.clicked.connect(lambda: self.view.zoom(1 / 1.2))
+        zoom_in.clicked.connect(lambda: self.view.zoom(1.2))
+        fit.clicked.connect(self.view.fit_width)
+        for b in (zoom_out, zoom_in):
+            b.setFixedWidth(32)
+        self.view_bar = QWidget()
+        vb = QHBoxLayout(self.view_bar)
+        vb.setContentsMargins(0, 0, 0, 0)
+        for w in (self.mode_btn, self.area_btn):
+            vb.addWidget(w)
+        vb.addStretch()
+        vb.addWidget(QLabel("Zoom (Strg+Mausrad):"))
+        for w in (zoom_out, zoom_in, fit):
+            vb.addWidget(w)
+        self.view_bar.setEnabled(False)
+
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.addWidget(self.view_bar)
+        ll.addWidget(self.stack)
+
+        # --- Seitenleiste: Filter + Treffer ---
+        self.filter_btns: dict[str, QPushButton] = {}
+        frow = QHBoxLayout()
+        for g in detect.GROUPS:
+            b = QPushButton(g)
+            b.setCheckable(True)
+            b.setChecked(True)
+            b.setProperty("filter", True)
+            b.setToolTip(f"Kategorie „{g}“ schwärzen ein/aus")
+            b.toggled.connect(self.refresh)
+            self.filter_btns[g] = b
+            frow.addWidget(b)
+        frow.addStretch()
+
         self.list = QListWidget()
-        self.list.itemChanged.connect(self.render_preview)
-        all_btn = QPushButton("Alle")
+        self.list.itemChanged.connect(self.item_changed)
+        self.list.itemClicked.connect(self.jump_to)
+        all_btn, none_btn, add_btn = QPushButton("Alle"), QPushButton("Keine"), QPushButton("＋ Begriff")
         all_btn.clicked.connect(lambda: self.check_all(True))
-        none_btn = QPushButton("Keine")
         none_btn.clicked.connect(lambda: self.check_all(False))
+        add_btn.clicked.connect(self.add_term)
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
 
         side = QWidget()
         sl = QVBoxLayout(side)
-        sl.addWidget(QLabel("<b>Gefundene Daten</b> (Haken = wird geschwärzt)"))
+        sl.setContentsMargins(6, 0, 0, 0)
+        sl.addWidget(QLabel("<b>Filter</b> – welche Kategorien geschwärzt werden:"))
+        sl.addLayout(frow)
+        sl.addWidget(QLabel("<b>Gefundene Daten</b> (Haken = wird geschwärzt, Klick = zur Stelle springen)"))
         sl.addWidget(self.list)
         row = QHBoxLayout()
         for w in (all_btn, none_btn, add_btn):
             row.addWidget(w)
         sl.addLayout(row)
+        sl.addWidget(self.summary)
 
         split = QSplitter()
-        split.addWidget(self.preview)
+        split.addWidget(left)
         split.addWidget(side)
-        split.setSizes([700, 400])
+        split.setSizes([880, 400])
 
         central = QWidget()
         lay = QVBoxLayout(central)
@@ -132,11 +208,9 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.status = self.statusBar()
         self.status.showMessage("Bereit. Alle Daten bleiben auf diesem Computer.")
+        self.addAction(QAction("Öffnen", self, shortcut="Ctrl+O", triggered=self.open_dialog))
+        self.addAction(QAction("Speichern", self, shortcut="Ctrl+S", triggered=self.save))
 
-        act = QAction("Öffnen", self, shortcut="Ctrl+O", triggered=self.open_dialog)
-        self.addAction(act)
-
-    # --- Updates ---
     def check_updates(self):
         if QMessageBox.question(
                 self, "Nach Updates suchen",
@@ -182,6 +256,7 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
     # --- Drag & Drop ---
+    # --- Drag & Drop ---
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
             e.acceptProposedAction()
@@ -191,7 +266,7 @@ class MainWindow(QMainWindow):
         if urls:
             self.load(urls[0].toLocalFile())
 
-    # --- Ablauf ---
+    # --- Laden & Analyse ---
     def open_dialog(self):
         path, _ = QFileDialog.getOpenFileName(self, "Dokument öffnen", "", FILTER)
         if path:
@@ -199,84 +274,206 @@ class MainWindow(QMainWindow):
 
     def load(self, path: str):
         try:
-            engine.handler(path)
+            h = engine.handler(path)
         except ValueError as e:
             QMessageBox.warning(self, "Nicht unterstützt", str(e))
             return
-        self.path = path
+        if self.worker and self.worker.isRunning():
+            QMessageBox.information(self, "Bitte warten", "Das vorige Dokument wird noch analysiert.")
+            return
+        self.path, self.doc = path, None
+        self.findings, self.checked, self.areas = {}, {}, []
+        self.list.clear()
+        self.area_btn.setChecked(False)
+        if h is pdf:  # sofort originalgetreu anzeigen – Analyse/OCR läuft danach im Hintergrund
+            try:
+                self.view.load(path)
+                self.stack.setCurrentWidget(self.view)
+                self.view_bar.setEnabled(True)
+            except Exception as e:  # noqa: BLE001
+                QMessageBox.critical(self, "Fehler", f"Datei kann nicht geöffnet werden:\n{e}")
+                return
+        else:
+            self.view.clear_document()
+            self.textview.setPlainText("Word-Dokument wird für die Ansicht vorbereitet …")
+            self.stack.setCurrentWidget(self.textview)
+            self.view_bar.setEnabled(False)
+        self.setWindowTitle(f"SchwarzWerk {__version__} – {Path(path).name}")
         self.reanalyze()
 
     def reanalyze(self):
         if not self.path or (self.worker and self.worker.isRunning()):
             return
-        manual = [self.list.item(i).text() for i in range(self.list.count())
-                  if self.list.item(i).data(Qt.UserRole) == "MANUELL"]
-        self.status.showMessage(f"Analysiere {Path(self.path).name} … (Scans werden per OCR gelesen, das kann dauern)")
+        self.status.showMessage(f"Analysiere {Path(self.path).name} …")
         self.save_btn.setEnabled(False)
-        self.worker = Analyzer(self.path, self.ner_cb.isChecked(), self.org_cb.isChecked(),
-                               self.ocr_cb.isChecked())
-        self.worker.done.connect(lambda t, f: self.show_results(t, f, manual))
-        self.worker.failed.connect(lambda m: QMessageBox.critical(self, "Fehler", m))
+        QApplication.setOverrideCursor(QCursor(Qt.BusyCursor))
+        self.worker = Analyzer(self.path, self.ner_cb.isChecked(), self.ocr_cb.isChecked())
+        self.worker.progress.connect(
+            lambda i, n: self.status.showMessage(f"Analysiere Seite {i} von {n} … (Scans werden per OCR gelesen)"))
+        self.worker.done.connect(self.show_results)
+        self.worker.failed.connect(self._analysis_failed)
         self.worker.start()
 
-    def show_results(self, text: str, findings: list, manual: list[str]):
-        self.text = text
-        if not text.strip():
+    def _analysis_failed(self, msg: str):
+        QApplication.restoreOverrideCursor()
+        self.status.showMessage("Fehler bei der Analyse.")
+        QMessageBox.critical(self, "Fehler", msg)
+
+    def redetect(self):
+        if not self.doc:
+            return
+        QApplication.setOverrideCursor(QCursor(Qt.WaitCursor))
+        try:
+            self._set_findings(detect.detect(self.doc.text, self.ner_cb.isChecked()))
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def show_results(self, doc: engine.Document, findings: list):
+        QApplication.restoreOverrideCursor()
+        self.doc = doc
+        if not doc.is_pdf_like:
+            if doc.view_pdf:
+                self.view.load(doc.view_pdf)
+                self.stack.setCurrentWidget(self.view)
+                self.view_bar.setEnabled(True)
+                self.area_btn.setEnabled(False)  # Bereichs-Schwärzung nur bei PDF/Scans
+            else:
+                self.stack.setCurrentWidget(self.textview)
+        else:
+            self.area_btn.setEnabled(True)
+        if not doc.text.strip():
             QMessageBox.warning(self, "Kein Text gefunden",
-                                "Im Dokument wurde kein Text erkannt. Bei Scans bitte die Option "
-                                "„Texterkennung (OCR) erzwingen“ aktivieren oder Begriffe manuell hinzufügen.")
+                                "Im Dokument wurde kein Text erkannt. Bitte „Texterkennung (OCR) erzwingen“ "
+                                "aktivieren, Begriffe manuell hinzufügen oder Bereiche mit der Maus schwärzen.")
+        self._set_findings(findings)
+        self.save_btn.setEnabled(True)
+        ocr = " (per OCR gelesen)" if doc.analysis and doc.analysis.ocr_used and doc.is_pdf_like else ""
+        self.status.showMessage(f"{Path(self.path).name}: {len(self.findings)} Treffer{ocr}.")
+
+    def _set_findings(self, findings: list):
+        manual = {t: c for t, c in self.findings.items() if c == "MANUELL"}
+        old = dict(self.checked)
+        self.findings = {f.text: f.category for f in detect.unique_terms(findings)}
+        self.findings.update(manual)
+        self.checked = {t: old.get(t, True) for t in self.findings}
+        self.refresh()
+
+    # --- Liste & Filter ---
+    def group_on(self, cat: str) -> bool:
+        g = detect.group_of(cat)
+        return g is None or self.filter_btns[g].isChecked()
+
+    def active_terms(self) -> list[str]:
+        return [t for t, c in self.findings.items() if self.checked.get(t) and self.group_on(c)]
+
+    def refresh(self, *_):
+        counts = {g: 0 for g in detect.GROUPS}
+        for c in self.findings.values():
+            if (g := detect.group_of(c)) in counts:
+                counts[g] += 1
+        for g, b in self.filter_btns.items():
+            b.setText(f"{g} ({counts[g]})")
+
         self.list.blockSignals(True)
         self.list.clear()
-        for f in detect.unique_terms(findings):
-            self._add_item(f.text, f.category)
-        for m in manual:
-            self._add_item(m, "MANUELL")
+        order = list(detect.GROUPS) + [None]
+        items = sorted(self.findings.items(),
+                       key=lambda kv: (order.index(detect.group_of(kv[1])), kv[0].casefold()))
+        for term, cat in items:
+            if not self.group_on(cat):
+                continue
+            g = detect.group_of(cat)
+            it = QListWidgetItem(f"{term}")
+            it.setData(Qt.UserRole, term)
+            it.setToolTip(f"{detect.CATEGORIES.get(cat, cat)} – Gruppe: {g or 'Manuell'}")
+            it.setForeground(QColor(GROUP_COLORS[g]))
+            it.setText(f"{g or 'Manuell'}:  {term}")
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if self.checked.get(term) else Qt.Unchecked)
+            self.list.addItem(it)
         self.list.blockSignals(False)
-        self.render_preview()
-        self.save_btn.setEnabled(True)
-        self.status.showMessage(f"{Path(self.path).name}: {self.list.count()} Treffer gefunden.")
+        self.update_preview()
 
-    def _add_item(self, text: str, cat: str):
-        item = QListWidgetItem(f"{text}")
-        item.setToolTip(detect.CATEGORIES.get(cat, cat))
-        item.setText(text)
-        item.setData(Qt.UserRole, cat)
-        item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-        item.setCheckState(Qt.Checked)
-        self.list.addItem(item)
+    def item_changed(self, it: QListWidgetItem):
+        self.checked[it.data(Qt.UserRole)] = it.checkState() == Qt.Checked
+        self.update_preview()
+
+    def toggle_term(self, term: str):
+        if term in self.checked:
+            self.checked[term] = not self.checked[term]
+            self.refresh()
+
+    def check_all(self, on: bool):
+        for t, c in self.findings.items():
+            if self.group_on(c):
+                self.checked[t] = on
+        self.refresh()
 
     def add_term(self):
         term, ok = QInputDialog.getText(self, "Begriff hinzufügen", "Text, der zusätzlich geschwärzt werden soll:")
         if ok and term.strip():
-            self._add_item(term.strip(), "MANUELL")
+            self.findings[term.strip()] = "MANUELL"
+            self.checked[term.strip()] = True
+            self.refresh()
+            if self.doc and self.doc.analysis and not self.doc.boxes([term.strip()]):
+                self.status.showMessage(f"„{term.strip()}“ wurde im Dokument nicht als ganzes Wort gefunden "
+                                        "– ggf. Bereich mit der Maus schwärzen.")
 
-    def check_all(self, on: bool):
-        self.list.blockSignals(True)
-        for i in range(self.list.count()):
-            self.list.item(i).setCheckState(Qt.Checked if on else Qt.Unchecked)
-        self.list.blockSignals(False)
-        self.render_preview()
+    def add_area(self, page: int, rect):
+        self.areas.append((page, rect))
+        self.update_preview()
 
-    def selected_terms(self) -> list[str]:
-        return [self.list.item(i).text() for i in range(self.list.count())
-                if self.list.item(i).checkState() == Qt.Checked]
+    def remove_area(self, idx: int):
+        if 0 <= idx < len(self.areas):
+            del self.areas[idx]
+            self.update_preview()
 
-    def render_preview(self, *_):
-        if not self.text:
+    def jump_to(self, it: QListWidgetItem):
+        if self.doc:
+            boxes = self.doc.boxes([it.data(Qt.UserRole)])
+            if boxes:
+                self.view.scroll_to(boxes[0].page, boxes[0].rect)
+
+    def toggle_view_mode(self, original: bool):
+        self.view.redacted_view = not original
+        self.mode_btn.setText("⬛ Geschwärzt zeigen" if original else "👁 Original zeigen")
+        self.update_preview()
+
+    # --- Vorschau ---
+    def update_preview(self):
+        if not self.doc:
             return
-        terms = sorted(set(self.selected_terms()), key=len, reverse=True)
+        active = set(self.active_terms())
+        if self.doc.analysis:
+            boxes = self.doc.boxes(list(self.findings))
+            self.view.set_overlays([(b, b.term in active) for b in boxes], self.areas)
+            n_found = {b.term for b in boxes}
+            missing = [t for t in active if t not in n_found]
+            self.summary.setText(f"{len(active)} Begriffe ausgewählt, {sum(b.term in active for b in boxes)} Stellen"
+                                 f"{', ' + str(len(self.areas)) + ' Bereiche' if self.areas else ''} werden geschwärzt."
+                                 + (f"<br><span style='color:#c92a2a'>Nicht auf den Seiten gefunden: "
+                                    f"{html.escape(', '.join(missing[:5]))}</span>" if missing else ""))
+        else:
+            self._text_preview(active)
+
+    def _text_preview(self, active: set[str]):
+        text = self.doc.text
         out, pos = [], 0
-        if terms:
-            pat = re.compile("|".join(re.escape(t) for t in terms))
-            for m in pat.finditer(self.text):
-                out.append(html.escape(self.text[pos:m.start()]))
+        if active:
+            alts = "|".join(r"\s+".join(re.escape(w) for w in t.split()) for t in sorted(active, key=len, reverse=True))
+            for m in re.finditer(r"(?<!\w)(?:" + alts + r")(?!\w)", text, re.IGNORECASE):
+                out.append(html.escape(text[pos:m.start()]))
                 out.append(f'<span style="background:#000;color:#ff0">{html.escape(m.group())}</span>')
                 pos = m.end()
-        out.append(html.escape(self.text[pos:]))
-        self.preview.setHtml(f'<pre style="white-space:pre-wrap;font-family:Segoe UI,sans-serif">{"".join(out)}</pre>')
+        out.append(html.escape(text[pos:]))
+        self.textview.setHtml("<p style='color:#868e96'>Originalansicht für Word-Dateien benötigt ein installiertes "
+                              "Microsoft Word. Textansicht:</p><pre style='white-space:pre-wrap;"
+                              f"font-family:Segoe UI,sans-serif'>{''.join(out)}</pre>")
+        self.summary.setText(f"{len(active)} Begriffe werden geschwärzt.")
 
+    # --- Speichern ---
     def save(self):
-        if not self.path:
+        if not self.path or not self.doc:
             return
         src = Path(self.path)
         suffix = engine.output_suffix(self.path)
@@ -290,7 +487,7 @@ class MainWindow(QMainWindow):
         self.status.showMessage("Schwärze und speichere …")
         QApplication.setOverrideCursor(QCursor(Qt.WaitCursor))
         try:
-            n = engine.redact(self.path, dst, self.selected_terms(), self.ocr_cb.isChecked())
+            n = self.doc.redact(dst, self.active_terms(), self.areas)
         except Exception as e:  # noqa: BLE001
             QMessageBox.critical(self, "Fehler beim Speichern", str(e))
             return
@@ -307,7 +504,7 @@ def main():
     win = MainWindow()
     win.show()
     if len(sys.argv) > 1:
-        win.load(sys.argv[1])
+        QTimer.singleShot(0, lambda: win.load(sys.argv[1]))
     sys.exit(app.exec())
 
 

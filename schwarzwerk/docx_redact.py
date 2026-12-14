@@ -58,7 +58,9 @@ def redact(src: str, dst: str, terms: list[str]) -> int:
     doc = docx.Document(src)
     count = 0
     if terms:
-        pattern = re.compile("|".join(re.escape(t) for t in sorted(terms, key=len, reverse=True)))
+        alts = "|".join(r"\s+".join(re.escape(w) for w in t.split()) for t in sorted(terms, key=len, reverse=True))
+        # nur ganze Wörter – nie Buchstaben mitten in einem Wort
+        pattern = re.compile(r"(?<!\w)(?:" + alts + r")(?!\w)", re.IGNORECASE)
         for par in _paragraphs(doc):
             count += _redact_paragraph(par, pattern)
     cp = doc.core_properties

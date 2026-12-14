@@ -91,7 +91,7 @@ def _ocr_check(src, dst):
     out = engine.extract_text(str(dst), force_ocr=True)  # Ergebnis erneut per OCR lesen
     for s in SECRETS:
         assert s not in out, s
-    assert "Telefon" in out
+    assert "Sehr geehrter Herr" in out and "Geboren" in out
 
 
 def test_scanned_pdf_ocr(tmp_path):
@@ -106,3 +106,60 @@ def test_image_file_ocr(tmp_path):
     pix.save(tmp_path / "scan.png")
     assert engine.output_suffix(str(tmp_path / "scan.png")) == ".pdf"
     _ocr_check(tmp_path / "scan.png", tmp_path / "out.pdf")
+
+
+PARTIAL = "Der Vater berichtet. Behandlungsziele: Abklärung.\nMax Mustermann wohnt hier. Maxi bleibt."
+
+
+def _pdf_with(path, text, scan=False):
+    d = fitz.open()
+    p = d.new_page()
+    p.insert_text((50, 72), text, fontsize=12)
+    if scan:
+        pix = p.get_pixmap(dpi=200)
+        d = fitz.open()
+        sp = d.new_page(width=p.rect.width, height=p.rect.height)
+        sp.insert_image(sp.rect, pixmap=pix)
+    d.save(path)
+
+
+@pytest.mark.parametrize("scan", [False, True])
+def test_no_partial_word_redaction(tmp_path, scan):
+    """Wortteile wie 'ter' oder 'Max' dürfen nie mitten in 'Vater'/'Maxi' geschwärzt werden."""
+    from schwarzwerk import pdf
+    src, dst = tmp_path / "a.pdf", tmp_path / "b.pdf"
+    _pdf_with(src, PARTIAL, scan)
+    an = pdf.analyze(str(src))
+    boxes = an.find_boxes(["ter", "ehandlung", "Max Mustermann"])
+    assert [b.term for b in boxes] == ["Max Mustermann"]
+    an.redact(str(dst), ["ter", "ehandlung", "Max Mustermann"])
+    out = pdf.analyze(str(dst), force_ocr=scan).text
+    for w in ("Vater", "Behandlungsziele", "Maxi"):
+        assert w in out
+    assert "Mustermann" not in out
+
+
+def test_docx_no_partial_words(tmp_path):
+    src, dst = tmp_path / "a.docx", tmp_path / "b.docx"
+    d = docx.Document()
+    d.add_paragraph(PARTIAL)
+    d.save(src)
+    engine.redact(str(src), str(dst), ["ter", "Max Mustermann"])
+    out = engine.extract_text(str(dst))
+    assert "Vater" in out and "Maxi" in out and "Mustermann" not in out
+
+
+def test_manual_area(tmp_path):
+    from schwarzwerk import pdf
+    src, dst = tmp_path / "a.pdf", tmp_path / "b.pdf"
+    _pdf_with(src, PARTIAL)
+    an = pdf.analyze(str(src))
+    an.redact(str(dst), [], areas=[(0, fitz.Rect(0, 0, 600, 80))])
+    assert "Vater" not in pdf.extract_text(str(dst))
+
+
+def test_groups():
+    assert detect.group_of("PERSON") == "Name"
+    assert detect.group_of("ORT") == "Adresse"
+    assert detect.group_of("IBAN") == "Sonstiges"
+    assert detect.group_of("MANUELL") is None
