@@ -176,3 +176,115 @@ def app_icon() -> QIcon:
     for sz in (16, 24, 32, 48, 64, 128, 256):
         icon.addPixmap(app_icon_pixmap(sz))
     return icon
+
+
+# ---------------------------------------------------------------- Symbole (selbst gezeichnet, scharf auf jeder Größe)
+def make_icon(name: str, size: int = 20, color: str | None = None) -> QIcon:
+    """Einfache Liniensymbole. name: undo, redo, gear, help, refresh, folder, plus, minus, trash, close, file."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QPainterPath, QPen
+    col = QColor(color or colors()["text"])
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    s = size / 24.0
+    pen = QPen(col, 2.0 * s, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+
+    def line(*pts):
+        path = QPainterPath(QPointF(pts[0][0] * s, pts[0][1] * s))
+        for x, y in pts[1:]:
+            path.lineTo(x * s, y * s)
+        p.drawPath(path)
+
+    if name in ("undo", "redo"):
+        flip = -1 if name == "redo" else 1
+        cx = 12 * s
+        def X(x):  # Spiegelung für "redo"
+            return (24 - x) * s if flip < 0 else x * s
+        path = QPainterPath(QPointF(X(7), 9 * s))
+        path.cubicTo(QPointF(X(12), 2.5 * s), QPointF(X(20), 4 * s), QPointF(X(20), 13 * s))
+        path.cubicTo(QPointF(X(20), 17.5 * s), QPointF(X(17), 19.5 * s), QPointF(X(13), 19.5 * s))
+        p.drawPath(path)
+        head = QPainterPath(QPointF(X(3), 9 * s))
+        head.lineTo(X(7), 5 * s)
+        head.lineTo(X(7), 13 * s)
+        head.closeSubpath()
+        p.setBrush(col)
+        p.drawPath(head)
+        p.setBrush(Qt.NoBrush)
+    elif name == "gear":
+        import math
+        for k in range(8):
+            a = k * math.pi / 4
+            cx, cy = 12 + 8.2 * math.cos(a), 12 + 8.2 * math.sin(a)
+            p.save()
+            p.translate(cx * s, cy * s)
+            p.rotate(k * 45)
+            p.setBrush(col)
+            p.setPen(Qt.NoPen)
+            p.drawRoundedRect(-2.2 * s, -2.2 * s, 4.4 * s, 4.4 * s, 1 * s, 1 * s)
+            p.restore()
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(12 * s, 12 * s), 6.5 * s, 6.5 * s)
+        p.drawEllipse(QPointF(12 * s, 12 * s), 2.6 * s, 2.6 * s)
+    elif name == "help":
+        p.drawEllipse(QPointF(12 * s, 12 * s), 9.5 * s, 9.5 * s)
+        path = QPainterPath(QPointF(9 * s, 9.3 * s))
+        path.cubicTo(QPointF(9 * s, 6.5 * s), QPointF(15 * s, 6.5 * s), QPointF(15 * s, 9.3 * s))
+        path.cubicTo(QPointF(15 * s, 11.2 * s), QPointF(12 * s, 11.2 * s), QPointF(12 * s, 13.8 * s))
+        p.drawPath(path)
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        p.drawEllipse(QPointF(12 * s, 17 * s), 1.3 * s, 1.3 * s)
+    elif name == "refresh":
+        path = QPainterPath(QPointF(19.5 * s, 12 * s))
+        path.arcTo(4.5 * s, 4.5 * s, 15 * s, 15 * s, 0, -300)
+        p.drawPath(path)
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        head = QPainterPath(QPointF(20.5 * s, 4.5 * s))
+        head.lineTo(20.5 * s, 10.5 * s)
+        head.lineTo(14.5 * s, 9 * s)
+        head.closeSubpath()
+        p.drawPath(head)
+    elif name == "folder":
+        path = QPainterPath(QPointF(3 * s, 7 * s))
+        path.lineTo(9 * s, 7 * s)
+        path.lineTo(11 * s, 9.5 * s)
+        path.lineTo(21 * s, 9.5 * s)
+        path.lineTo(21 * s, 19 * s)
+        path.lineTo(3 * s, 19 * s)
+        path.closeSubpath()
+        p.drawPath(path)
+    elif name == "plus":
+        line((12, 5), (12, 19))
+        line((5, 12), (19, 12))
+    elif name == "minus":
+        line((5, 12), (19, 12))
+    elif name == "close":
+        line((6, 6), (18, 18))
+        line((18, 6), (6, 18))
+    elif name == "trash":
+        line((4, 7), (20, 7))
+        line((9, 7), (9, 4.5), (15, 4.5), (15, 7))
+        path = QPainterPath(QPointF(6 * s, 7 * s))
+        path.lineTo(7 * s, 19.5 * s)
+        path.lineTo(17 * s, 19.5 * s)
+        path.lineTo(18 * s, 7 * s)
+        p.drawPath(path)
+        line((10, 11), (10, 16))
+        line((14, 11), (14, 16))
+    elif name == "file":
+        path = QPainterPath(QPointF(6 * s, 3 * s))
+        path.lineTo(14 * s, 3 * s)
+        path.lineTo(19 * s, 8 * s)
+        path.lineTo(19 * s, 21 * s)
+        path.lineTo(6 * s, 21 * s)
+        path.closeSubpath()
+        p.drawPath(path)
+    p.end()
+    return QIcon(pm)

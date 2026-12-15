@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.6.3
+- „Zuletzt geöffnet“: einzelne Einträge entfernen (Entf-Taste oder Rechtsklick) oder die ganze Liste leeren.
+- Neue, klar gezeichnete Symbole für Rückgängig, Wiederholen, Einstellungen, Hilfe, Updates und Zoom.
+
 ## 0.6.2
 - Absturz behoben: Wer Begriffe oder Kategorien mehrmals hintereinander an- und abwählte, konnte das Programm
   zum Absturz bringen.

@@ -121,3 +121,26 @@ def test_repeated_toggle_does_not_crash(win):
         top.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
         QApplication.processEvents()
     assert win.groups_on[group] is False
+
+
+def test_recent_list_remove_and_clear(app, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from schwarzwerk.app import MainWindow
+    files = []
+    for n in ("a.pdf", "b.pdf", "c.pdf"):
+        f = tmp_path / n
+        f.write_bytes(b"x")
+        files.append(str(f))
+    w = MainWindow()
+    w.settings.setValue("recent", files)
+    w._refresh_recent()
+    assert w.welcome.recent.count() == 3
+    w._remove_recent(files[1])
+    assert w.settings.value("recent", [], type=list) == [files[0], files[2]]
+    assert w.welcome.recent.count() == 2
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    w._clear_recent()
+    assert w.settings.value("recent", [], type=list) == []
+    assert w.welcome.recent.count() == 0
+    w._force_close = True
+    w.close()

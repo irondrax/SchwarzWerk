@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QColorDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSlider,
@@ -101,12 +101,20 @@ class UpdateInstaller(QThread):
 
 
 
-def tool(text: str, tip: str, slot=None, checkable=False) -> QToolButton:
+def tool(text: str, tip: str, slot=None, checkable=False, icon: str | None = None) -> QToolButton:
+    """Werkzeug-Schaltfläche. Mit icon: nur Symbol (größer, klar), sonst Text."""
     b = QToolButton()
-    b.setText(text)
     b.setToolTip(tip)
     b.setCheckable(checkable)
-    b.setToolButtonStyle(Qt.ToolButtonTextOnly)
+    if icon:
+        b.setIcon(theme.make_icon(icon, 20))
+        b.setIconSize(QSize(20, 20))
+        b.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        b.setFixedSize(38, 34)
+        b.setAccessibleName(text or tip)
+    else:
+        b.setText(text)
+        b.setToolButtonStyle(Qt.ToolButtonTextOnly)
     if slot:
         (b.toggled if checkable else b.clicked).connect(slot)
     return b
@@ -153,6 +161,8 @@ class MainWindow(QMainWindow):
         self.welcome = WelcomePage()
         self.welcome.openRequested.connect(self.open_dialog)
         self.welcome.recentChosen.connect(self.load)
+        self.welcome.recentRemove.connect(self._remove_recent)
+        self.welcome.recentClear.connect(self._clear_recent)
         self.pages = QStackedWidget()
         self.pages.addWidget(self.welcome)
         self.pages.addWidget(self.workspace)
@@ -185,9 +195,10 @@ class MainWindow(QMainWindow):
         self.file_label = QLabel()
         self.file_label.setProperty("muted", True)
         self.open_btn = tool("Öffnen", "Dokument öffnen (Strg+O)", self.open_dialog)
-        self.settings_btn = tool("⚙", "Einstellungen", self.open_settings)
-        self.help_btn = tool("?", "Tastenkürzel und Hilfe (F1)", self.show_help)
-        self.upd_btn = tool("⟳", "Nach Updates suchen – es werden keine Dokumentdaten gesendet", self.check_updates)
+        self.settings_btn = tool("Einstellungen", "Einstellungen", self.open_settings, icon="gear")
+        self.help_btn = tool("Hilfe", "Tastenkürzel und Hilfe (F1)", self.show_help, icon="help")
+        self.upd_btn = tool("Updates", "Nach Updates suchen – es werden keine Dokumentdaten gesendet",
+                            self.check_updates, icon="refresh")
         self.save_btn = QPushButton("Geschwärzt speichern …")
         self.save_btn.setObjectName("Primary")
         self.save_btn.setToolTip("Geschwärzte Kopie speichern (Strg+S) – das Original bleibt unverändert")
@@ -221,8 +232,8 @@ class MainWindow(QMainWindow):
         self.view_stack.addWidget(self.view)
         self.view_stack.addWidget(self.textview)
 
-        self.undo_btn = tool("↶", "Rückgängig (Strg+Z)", self.undo)
-        self.redo_btn = tool("↷", "Wiederholen (Strg+Y)", self.redo)
+        self.undo_btn = tool("Rückgängig", "Rückgängig (Strg+Z)", self.undo, icon="undo")
+        self.redo_btn = tool("Wiederholen", "Wiederholen (Strg+Y)", self.redo, icon="redo")
         self.mode_btn = tool("Original zeigen", "Balken ausblenden und Fundstellen nur markieren (O)",
                              self.toggle_view_mode, checkable=True)
         self.mode_btn.setMinimumWidth(150)
@@ -230,8 +241,8 @@ class MainWindow(QMainWindow):
                              "Foto oder nicht erkannter Text (B, Esc beendet)", self._area_mode, checkable=True)
         self.page_label = QLabel()
         self.page_label.setProperty("muted", True)
-        zoom_out = tool("−", "Verkleinern (Strg −)", lambda: self.view.zoom(1 / 1.15))
-        zoom_in = tool("+", "Vergrößern (Strg +)", lambda: self.view.zoom(1.15))
+        zoom_out = tool("Verkleinern", "Verkleinern (Strg −)", lambda: self.view.zoom(1 / 1.15), icon="minus")
+        zoom_in = tool("Vergrößern", "Vergrößern (Strg +)", lambda: self.view.zoom(1.15), icon="plus")
         self.zoom_slider = QSlider(Qt.Horizontal)
         self.zoom_slider.setRange(25, 400)
         self.zoom_slider.setFixedWidth(120)
@@ -296,7 +307,7 @@ class MainWindow(QMainWindow):
         self.add_edit = QLineEdit()
         self.add_edit.setPlaceholderText("Eigenen Begriff hinzufügen … (Enter)")
         self.add_edit.returnPressed.connect(self.add_term)
-        add_btn = tool("＋", "Begriff hinzufügen", self.add_term)
+        add_btn = tool("Begriff hinzufügen", "Begriff hinzufügen", self.add_term, icon="plus")
         self.summary = QLabel()
         self.summary.setWordWrap(True)
         self.summary.setTextFormat(Qt.RichText)
@@ -532,6 +543,17 @@ class MainWindow(QMainWindow):
     def _refresh_recent(self):
         rec = self.settings.value("recent", [], type=list) if self.opts["recent"] else []
         self.welcome.set_recent(rec)
+
+    def _remove_recent(self, path: str):
+        rec = [p for p in self.settings.value("recent", [], type=list) if p != path]
+        self.settings.setValue("recent", rec)
+        self._refresh_recent()
+
+    def _clear_recent(self):
+        if QMessageBox.question(self, "Liste leeren", "Die Liste „Zuletzt geöffnet“ wirklich leeren?\n"
+                                "Die Dateien selbst bleiben unverändert.") == QMessageBox.Yes:
+            self.settings.setValue("recent", [])
+            self._refresh_recent()
 
     def _remember(self, path: str):
         if not self.opts["recent"]:

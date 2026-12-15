@@ -38,9 +38,31 @@ def color_dot(color: str, size: int = 10) -> QIcon:
 
 
 # ---------------------------------------------------------------- Startbildschirm
+class RecentList(QListWidget):
+    """Liste „Zuletzt geöffnet“: Entf oder Rechtsklick entfernt einen Eintrag."""
+    removeRequested = Signal(str)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Delete and self.currentItem() is not None:
+            self.removeRequested.emit(self.currentItem().data(Qt.UserRole))
+            return
+        super().keyPressEvent(e)
+
+    def contextMenuEvent(self, e):
+        it = self.itemAt(e.pos())
+        if it is None:
+            return
+        m = QMenu(self)
+        m.addAction(theme.make_icon("close", 16), "Aus Liste entfernen",
+                    lambda: self.removeRequested.emit(it.data(Qt.UserRole)))
+        m.exec(e.globalPos())
+
+
 class WelcomePage(QWidget):
     openRequested = Signal()
     recentChosen = Signal(str)
+    recentRemove = Signal(str)
+    recentClear = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -87,11 +109,20 @@ class WelcomePage(QWidget):
 
         self.recent_label = QLabel("Zuletzt geöffnet")
         self.recent_label.setStyleSheet("font-weight:600; margin-top:10px;")
-        self.recent = QListWidget()
+        self.clear_btn = QPushButton("Liste leeren")
+        self.clear_btn.setIcon(theme.make_icon("trash", 16))
+        self.clear_btn.setToolTip("Alle Einträge aus „Zuletzt geöffnet“ entfernen (die Dateien bleiben)")
+        self.clear_btn.clicked.connect(self.recentClear)
+        head = QHBoxLayout()
+        head.addWidget(self.recent_label)
+        head.addStretch()
+        head.addWidget(self.clear_btn)
+        self.recent = RecentList()
         self.recent.setMaximumHeight(150)
+        self.recent.removeRequested.connect(self.recentRemove)
         self.recent.itemActivated.connect(lambda it: self.recentChosen.emit(it.data(Qt.UserRole)))
         self.recent.itemClicked.connect(lambda it: self.recentChosen.emit(it.data(Qt.UserRole)))
-        lay.addWidget(self.recent_label)
+        lay.addLayout(head)
         lay.addWidget(self.recent)
 
         h = QHBoxLayout()
@@ -110,6 +141,7 @@ class WelcomePage(QWidget):
             it.setToolTip(p)
             self.recent.addItem(it)
         self.recent_label.setVisible(bool(paths))
+        self.clear_btn.setVisible(bool(paths))
         self.recent.setVisible(bool(paths))
 
 
