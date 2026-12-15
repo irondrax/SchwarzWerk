@@ -142,7 +142,7 @@ def ocr_digit_fix(text: str) -> str:
         t = m.group()
         digits = sum(c.isdigit() for c in t)
         letters = sum(c.isalpha() for c in t)
-        if digits >= 3 and letters <= max(1, digits // 3):
+        if digits >= 4 and letters <= max(1, digits // 3):
             return t.translate(_OCR_DIGITS)
         return t
     return _NUMLIKE.sub(fix, text)
@@ -153,6 +153,12 @@ def _plausible_entity(val: str) -> bool:
     words = val.split()
     if not words or len(val) < 3 or not val[0].isupper():
         return False
+    if "\n" in val:  # über Zeilen hinweg zusammengesetzte Fetzen sind keine Namen/Orte
+        return False
+    if any(len(w) >= 3 and not any(c.islower() for c in w) for w in words):
+        return False  # Großbuchstaben-Fetzen wie „EEE“ oder „ENN“
+    if any(len(w) >= 3 and not any(c in "aeiouäöüyAEIOUÄÖÜY" for c in w) for w in words):
+        return False  # Wörter ohne Vokal
     if val.casefold() in _STOP_CF or all(w.strip(".,:;").casefold() in _STOP_CF for w in words):
         return False
     if sum(c.isalpha() for c in val) < 0.7 * len(val.replace(" ", "")):

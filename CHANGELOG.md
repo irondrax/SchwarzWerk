@@ -1,5 +1,13 @@
 # Änderungen
 
+## 0.6.1
+- Leere Scan-Seiten werden nicht mehr gelesen: Es entstehen keine Treffer und keine Balken mehr.
+  Die Statuszeile nennt leere Seiten.
+- Rauschen der Texterkennung wird herausgefiltert; Namen und Orte aus Zeichenfetzen (z. B. „EEE“, „ADE Ka SON“)
+  werden nicht mehr gemeldet.
+- Hinweis: Großgeschriebene Abkürzungen wie „BASF“ werden automatisch nicht mehr erkannt. Bitte bei Bedarf
+  über „＋ Begriff“ hinzufügen.
+
 ## 0.6.0
 - Schwärzungsfarben: Jede Kategorie (Name, Adresse, Organisation, Sonstiges, Eigene Begriffe) bekommt eine eigene
   Farbe – in der Vorschau und im gespeicherten Dokument.

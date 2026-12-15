@@ -77,3 +77,27 @@ def test_parallel_equals_serial(tmp_path):
     a = pdf.analyze(multi, parallel=False).text
     b = pdf.analyze(multi, parallel=True).text
     assert a == b and "Albers" in a
+
+
+def test_blank_noise_pages_produce_no_findings(tmp_path):
+    """Leere Scan-Seiten (nur Papierrauschen) dürfen keine Treffer und keine Balken erzeugen."""
+    rng = np.random.default_rng(3)
+    d = fitz.open()
+    for _ in range(3):
+        img = np.clip(245 + rng.normal(0, 6, (1200, 900)), 0, 255).astype(np.uint8)
+        p = d.new_page(width=595, height=842)
+        p.insert_image(p.rect, stream=fitz.Pixmap(fitz.csGRAY, 900, 1200, img.tobytes(), 0).tobytes("png"))
+    path = str(tmp_path / "leer.pdf")
+    d.save(path)
+    an = pdf.analyze(path, parallel=False)
+    assert all(p.blank for p in an.pages)
+    assert all(not p.words for p in an.pages)
+    assert detect.detect(an.text, use_ner=False) == []
+
+
+def test_entity_filter_rejects_noise():
+    assert not detect._plausible_entity("EEE")
+    assert not detect._plausible_entity("ADE Ka SON")
+    assert not detect._plausible_entity("Sk\nen")
+    assert detect._plausible_entity("Lukas Brenner")
+    assert detect._plausible_entity("Uniklinik Freiburg")

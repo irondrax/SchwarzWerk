@@ -677,7 +677,9 @@ class MainWindow(QMainWindow):
         self.dirty = True
         self.refresh()
         ocr = " · per Texterkennung gelesen" if doc.analysis and doc.analysis.ocr_used and doc.is_pdf_like else ""
-        self.status.showMessage(f"{len(self.findings)} Treffer gefunden{ocr}. Bitte prüfen und dann speichern.")
+        blank = [i + 1 for i, p in enumerate(doc.analysis.pages if doc.analysis else []) if p.blank]
+        blank_txt = f" Leere Seite(n): {', '.join(map(str, blank))} – dort wird nichts geschwärzt." if blank else ""
+        self.status.showMessage(f"{len(self.findings)} Treffer gefunden{ocr}.{blank_txt} Bitte prüfen und dann speichern.")
         if not doc.text.strip():
             QMessageBox.warning(self, "Kein Text gefunden",
                                 "Im Dokument wurde kein Text erkannt.\n\nTipp: In den Einstellungen "

@@ -183,3 +183,13 @@ def ocr_worker(path: str, pno: int, tessdata: str, language: str, preprocess: bo
     from .pdf import open_doc
     with open_doc(path) as doc:
         return pno, ocr_page(doc[pno], tessdata, language, preprocess)[0]
+
+
+def page_is_blank(page, dpi: int = 150) -> bool:
+    """Leere Seite (nur Papierstruktur/Rauschen, keine Tinte)? Auf dem Rohbild gemessen –
+    vor der Kontrastanhebung, sonst würde Rauschen zu Schrift verstärkt."""
+    pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY, alpha=False)
+    img = _to_array(pix).astype(np.float32)
+    bg = float(np.median(img))
+    ink = np.count_nonzero(img < bg - 45)
+    return ink / img.size < 0.0015

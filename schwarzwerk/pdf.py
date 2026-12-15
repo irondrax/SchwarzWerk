@@ -97,6 +97,7 @@ class PageInfo:
     words: list[Word]
     text: str
     ocr: bool
+    blank: bool = False
 
 
 @dataclass
@@ -240,6 +241,9 @@ def _make_words(raw) -> list[Word]:
     words = []
     for x0, y0, x1, y1, txt, blk, ln, *_ in raw:
         k = norm(txt)
+        # Rauschfilter: Fetzen ohne echte Zeichen oder winzig verworfen
+        if sum(c.isalnum() for c in txt) < 2 or (y1 - y0) < 4:
+            continue
         if k:
             words.append(Word(fitz.Rect(x0, y0, x1, y1), txt, k, (blk, ln)))
     # Silbentrennung am Zeilenende: "Muster-" + "mann" -> "Mustermann"
@@ -285,12 +289,17 @@ def analyze(path: str, force_ocr: bool = False, progress=None, parallel: bool = 
     td = tessdata_dir()
     an = Analysis(path)
     raw: dict[int, tuple[list, bool]] = {}
+    blank_pages: set[int] = set()
     ocr_pages: list[int] = []
     with open_doc(path) as doc:
         total = len(doc)
         for page in doc:
             an.sizes.append((page.rect.width, page.rect.height))
             if td and (force_ocr or _needs_ocr(page)):
+                if ocr.page_is_blank(page):  # leer: keine OCR, sonst würde Papierrauschen gelesen
+                    raw[page.number] = ([], False)
+                    blank_pages.add(page.number)
+                    continue
                 ocr_pages.append(page.number)
             else:
                 raw[page.number] = (page.get_text("words", sort=True), False)
@@ -322,7 +331,7 @@ def analyze(path: str, force_ocr: bool = False, progress=None, parallel: bool = 
     for pno in range(total):
         words_raw, used_ocr = raw[pno]
         words = _make_words(words_raw)
-        an.pages.append(PageInfo(words, dehyphenate(_words_text(words)), used_ocr))
+        an.pages.append(PageInfo(words, dehyphenate(_words_text(words)), used_ocr, pno in blank_pages))
     return an
 
 
