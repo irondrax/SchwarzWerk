@@ -232,6 +232,9 @@ class FindingsTree(QTreeWidget):
     termHovered = Signal(str)
     categoryChange = Signal(str, str)   # Begriff, neue Kategorie
     termRemove = Signal(str)
+    termColor = Signal(str)             # Schwärzungsfarbe für Begriff wählen
+    termColorReset = Signal(str)        # Begriff wieder in Kategorie-Farbe
+    groupColor = Signal(str)            # Schwärzungsfarbe für Kategorie wählen
 
     CAT_FOR_GROUP = {"Name": "PERSON", "Adresse": "ADRESSE", "Organisation": "ORG", "Sonstiges": "SONSTIGES"}
 
@@ -329,10 +332,13 @@ class FindingsTree(QTreeWidget):
         if it.data(0, ROLE_TERM):
             self.termClicked.emit(it.data(0, ROLE_TERM))
 
-    def term_menu(self, term: str, cat: str, checked: bool) -> QMenu:
+    def term_menu(self, term: str, cat: str, checked: bool, has_color: bool = False) -> QMenu:
         m = QMenu(self)
         m.addAction("Nicht schwärzen" if checked else "Schwärzen",
                     lambda: self.termToggled.emit(term, not checked))
+        m.addAction("Schwärzungsfarbe …", lambda: self.termColor.emit(term))
+        if has_color:
+            m.addAction("Farbe der Kategorie verwenden", lambda: self.termColorReset.emit(term))
         sub = m.addMenu("Kategorie ändern")
         for g, c in self.CAT_FOR_GROUP.items():
             a = sub.addAction(color_dot(theme.GROUP_COLORS[g]), g, lambda c=c: self.categoryChange.emit(term, c))
@@ -343,9 +349,15 @@ class FindingsTree(QTreeWidget):
 
     def _menu(self, pos):
         it = self.itemAt(pos)
-        if not it or not it.data(0, ROLE_TERM):
+        if not it:
             return
-        self.contextRequested(it.data(0, ROLE_TERM), self.viewport().mapToGlobal(pos))
+        if it.data(0, ROLE_TERM):
+            self.contextRequested(it.data(0, ROLE_TERM), self.viewport().mapToGlobal(pos))
+        elif it.data(0, ROLE_GROUP) and it.parent() is None:
+            m = QMenu(self)
+            m.addAction("Schwärzungsfarbe der Kategorie …",
+                        lambda: self.groupColor.emit(it.data(0, ROLE_GROUP)))
+            m.exec(self.viewport().mapToGlobal(pos))
 
     def contextRequested(self, term: str, gpos):  # wird vom Hauptfenster ersetzt
         pass
@@ -357,6 +369,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Einstellungen")
         self.setMinimumWidth(460)
+        self._cc: dict[str, str] = dict(values.get("cat_colors", {}))
         form = QFormLayout()
         form.setVerticalSpacing(12)
         self.ner = QCheckBox("Namen, Orte und Organisationen per KI erkennen")
@@ -378,6 +391,20 @@ class SettingsDialog(QDialog):
         form.addRow("", self.ocr)
         form.addRow("Design:", self.theme)
         form.addRow("Verlauf:", self.recent)
+        self.color_buttons: dict[str, QPushButton] = {}
+        from .theme import REDACT_DEFAULT, REDACT_ORDER
+        self._defaults = REDACT_DEFAULT
+        for g in REDACT_ORDER:
+            b = QPushButton()
+            b.setMinimumWidth(120)
+            b.setToolTip("Klicken, um die Schwärzungsfarbe zu ändern")
+            b.clicked.connect(lambda _=False, g=g: self._pick(g))
+            self.color_buttons[g] = b
+            form.addRow(f"Farbe „{g if g != 'Bereich' else 'Bereiche (Zeichnung)'}“:", b)
+        reset = QPushButton("Standardfarben wiederherstellen")
+        reset.clicked.connect(self._reset)
+        form.addRow("", reset)
+        self._refresh_buttons()
         note = QLabel("🔒 Alle Einstellungen und Verarbeitungen bleiben auf diesem PC.")
         note.setProperty("muted", True)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -390,9 +417,31 @@ class SettingsDialog(QDialog):
         lay.addWidget(note)
         lay.addWidget(bb)
 
+    def _current(self, g: str) -> str:
+        return self._cc.get(g, self._defaults[g])
+
+    def _refresh_buttons(self):
+        for g, b in self.color_buttons.items():
+            c = self._current(g)
+            b.setText(c.upper())
+            b.setStyleSheet(f"background:{c}; color:{'#000' if QColor(c).lightness() > 140 else '#fff'};"
+                            "border-radius:6px; padding:5px 12px;")
+
+    def _pick(self, g: str):
+        from PySide6.QtWidgets import QColorDialog
+        c = QColorDialog.getColor(QColor(self._current(g)), self, f"Schwärzungsfarbe: {g}")
+        if c.isValid():
+            self._cc[g] = c.name()
+            self._refresh_buttons()
+
+    def _reset(self):
+        self._cc.clear()
+        self._refresh_buttons()
+
     def values(self) -> dict:
         return {"ner": self.ner.isChecked(), "ocr": self.ocr.isChecked(),
-                "theme": ["system", "light", "dark"][self.theme.currentIndex()], "recent": self.recent.isChecked()}
+                "theme": ["system", "light", "dark"][self.theme.currentIndex()], "recent": self.recent.isChecked(),
+                "cat_colors": {g: c for g, c in self._cc.items() if c != self._defaults.get(g)}}
 
 
 SHORTCUTS = [

@@ -93,7 +93,7 @@ class PageView(QGraphicsView):
         top = self.offsets[page]
         return fitz.Rect(r.left() / SCALE, (r.top() - top) / SCALE, r.right() / SCALE, (r.bottom() - top) / SCALE)
 
-    def set_overlays(self, boxes: list[tuple], areas: list[tuple[int, fitz.Rect]]):
+    def set_overlays(self, boxes: list[tuple], areas: list[tuple[int, fitz.Rect]], area_color: str = "#000000"):
         """boxes: (Box, aktiv, Gruppenfarbe). Aktiv = schwarz, inaktiv = gestrichelt (wird nicht geschwärzt).
         Rechtecke werden nur neu angelegt, wenn sich die Fundstellen ändern – sonst nur umgefärbt
         (wichtig für flüssiges Hervorheben beim Überfahren mit der Maus)."""
@@ -113,14 +113,14 @@ class PageView(QGraphicsView):
             self._geom_key = key
         for it, (box, active, color) in zip(self._box_items, boxes):
             self._style_box(it, box.term, active, color)
-        self._set_areas(areas)
+        self._set_areas(areas, area_color)
 
     def _style_box(self, it, term: str, active: bool, color: str):
         hl = bool(self.highlight) and term == self.highlight
         col = QColor(color)
-        if active and self.redacted_view:
-            it.setBrush(QBrush(QColor(0, 0, 0, 240)))
-            it.setPen(QPen(col if hl else QColor(0, 0, 0), 3 if hl else 1))
+        if active and self.redacted_view:  # deckend in der Schwärzungsfarbe
+            it.setBrush(QBrush(col))
+            it.setPen(QPen(QColor("white") if hl else col, 2 if hl else 1))
         elif active:
             fill = QColor(col)
             fill.setAlpha(110 if hl else 55)
@@ -136,7 +136,7 @@ class PageView(QGraphicsView):
             it.setPen(QPen(col, 2 if hl else 1.2, Qt.DashLine))
         it.setToolTip(f"{term}\nKlick: {'nicht ' if active else ''}schwärzen · Rechtsklick: Optionen")
 
-    def _set_areas(self, areas):
+    def _set_areas(self, areas, area_color: str = "#000000"):
         for it in self._area_items:
             self.scene().removeItem(it)
         self._area_items = []
@@ -145,7 +145,10 @@ class PageView(QGraphicsView):
             if page >= len(self.offsets):
                 continue
             it = self.scene().addRect(self._scene_rect(page, rect))
-            it.setBrush(QBrush(QColor(0, 0, 0, 240 if self.redacted_view else 70)))
+            ac = QColor(area_color)
+            if not self.redacted_view:
+                ac.setAlpha(70)
+            it.setBrush(QBrush(ac))
             it.setPen(QPen(QColor(theme.ACCENT), 1.5, Qt.DashLine))
             it.setData(0, KIND_AREA)
             it.setData(1, i)

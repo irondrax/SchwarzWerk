@@ -14,6 +14,29 @@ LIGHT = dict(bg="#f3f4f6", surface="#ffffff", surface2="#f8f9fa", border="#dde1e
 DARK = dict(bg="#1e1f22", surface="#2b2d31", surface2="#313338", border="#3f4248", text="#e6e7e9",
             muted="#9aa0a6", canvas="#17181a", hover="#35373c", sel="#2c4a7a")
 
+# Schwärzungsfarben: deckend, gut voneinander unterscheidbar (auch für Rot-Grün-Schwäche:
+# Blau/Orange/Violett/Grau als Kontrast). Eigene Farben werden in den Einstellungen gespeichert.
+REDACT_DEFAULT = {
+    "Name": "#c92a2a",
+    "Adresse": "#1864ab",
+    "Organisation": "#6741d9",
+    "Sonstiges": "#2b8a3e",
+    "Eigene Begriffe": "#495057",
+    "Bereich": "#000000",
+}
+REDACT_ORDER = ["Name", "Adresse", "Organisation", "Sonstiges", "Eigene Begriffe", "Bereich"]
+
+
+def redact_color(term: str, group: str, term_colors: dict, cat_colors: dict) -> str:
+    """Farbe eines Balkens: eigene Begriff-Farbe > Kategorie-Farbe > Standard."""
+    return term_colors.get(term) or cat_colors.get(group) or REDACT_DEFAULT.get(group, "#000000")
+
+
+def hex_rgb(color: str) -> tuple[float, float, float]:
+    c = color.lstrip("#")
+    return tuple(int(c[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+
 _current = "light"
 
 

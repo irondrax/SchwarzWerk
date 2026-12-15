@@ -70,10 +70,10 @@ class Document:
     def boxes(self, terms: list[str]):
         return self.analysis.find_boxes(terms) if self.analysis else []
 
-    def redact(self, dst: str, terms: list[str], areas=None) -> int:
+    def redact(self, dst: str, terms: list[str], areas=None, color_of=None, area_color: str = "#000000") -> int:
         if self.is_pdf_like:
-            return self.analysis.redact(dst, terms, areas)
-        return docx_redact.redact(self.path, dst, terms)
+            return self.analysis.redact(dst, terms, areas, color_of, area_color)
+        return docx_redact.redact(self.path, dst, terms, color_of)
 
 
 def load(path: str, force_ocr: bool = False, progress=None) -> Document:
@@ -92,6 +92,8 @@ def extract_text(path: str, force_ocr: bool = False) -> str:
     return h.extract_text(path, force_ocr=force_ocr) if h is pdf else h.extract_text(path)
 
 
-def redact(src: str, dst: str, terms: list[str], force_ocr: bool = False) -> int:
+def redact(src: str, dst: str, terms: list[str], force_ocr: bool = False, color_of=None) -> int:
     h = handler(src)
-    return h.redact(src, dst, terms, force_ocr=force_ocr) if h is pdf else h.redact(src, dst, terms)
+    if h is pdf:
+        return h.redact(src, dst, terms, force_ocr=force_ocr, color_of=color_of)
+    return h.redact(src, dst, terms, color_of=color_of)

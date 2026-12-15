@@ -260,3 +260,40 @@ def test_exif_rotated_photo(tmp_path):
         assert d[0].rect.width > d[0].rect.height  # aufrecht (Querformat wie das Original)
     text = pdf.analyze(str(f)).text
     assert "Mustermann" in text
+
+
+def test_pdf_redaction_colors(tmp_path):
+    """Jeder Balken bekommt seine Farbe; der Text darunter ist weg."""
+    import pymupdf as f
+    from schwarzwerk import pdf
+    src, dst = tmp_path / "a.pdf", tmp_path / "b.pdf"
+    d = f.open()
+    d.new_page().insert_text((50, 72), "Max Mustermann wohnt in Berlin, Tel 0171 9876543", fontsize=12)
+    d.save(src)
+    an = pdf.analyze(str(src))
+    colors = {"Max Mustermann": "#c92a2a", "0171 9876543": "#2b8a3e"}
+    an.redact(str(dst), list(colors), color_of=lambda t: colors[t])
+    with f.open(dst) as out:
+        page = out[0]
+        for term, col in colors.items():
+            box = an.find_boxes([term], lambda t: col)[0].rect
+            px = page.get_pixmap(dpi=72, clip=box)
+            r, g, b = px.pixel(px.width // 2, px.height // 2)[:3]
+            want = tuple(int(col[i:i + 2], 16) for i in (1, 3, 5))
+            assert max(abs(a - c) for a, c in zip((r, g, b), want)) <= 6, (term, (r, g, b), want)
+        assert "Mustermann" not in page.get_text()
+
+
+def test_docx_redaction_colors_only_blocks(tmp_path):
+    """Nur die Blöcke sind farbig; 'wohnt in Berlin' behält die Standardfarbe."""
+    import docx as dx
+    src, dst = tmp_path / "a.docx", tmp_path / "b.docx"
+    d = dx.Document()
+    d.add_paragraph("Herr Max Mustermann wohnt in Berlin.")
+    d.save(src)
+    engine.redact(str(src), str(dst), ["Max Mustermann"], color_of=lambda t: "#c92a2a")
+    runs = dx.Document(dst).paragraphs[0].runs
+    colored = [r.text for r in runs if r.font.color is not None and r.font.color.type is not None]
+    assert colored and all("█" in t for t in colored)
+    plain = "".join(r.text for r in runs if r.font.color is None or r.font.color.type is None)
+    assert "wohnt in Berlin" in plain

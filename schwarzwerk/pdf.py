@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pymupdf as fitz
 
+from .theme import hex_rgb
+
 OCR_LANG = "deu"
 OCR_DPI = 300
 MIN_TEXT_CHARS = 25  # weniger Text auf einer Seite => als Scan behandeln
@@ -102,6 +104,7 @@ class Box:
     page: int
     rect: fitz.Rect
     term: str
+    color: str = "#000000"
 
 
 @dataclass
@@ -121,7 +124,7 @@ class Analysis:
         return any(p.ocr for p in self.pages)
 
     # ---------- Fundstellen ----------
-    def find_boxes(self, terms: list[str]) -> list[Box]:
+    def find_boxes(self, terms: list[str], color_of=None) -> list[Box]:
         """Nur vollständige Wörter/Wortfolgen – niemals Buchstaben mitten in einem Wort."""
         boxes: list[Box] = []
         terms = sorted({t.strip() for t in terms if t.strip()}, key=len, reverse=True)
@@ -155,10 +158,11 @@ class Analysis:
                         idx.append(i)
                         if page.words[i].cont >= 0:
                             idx.append(page.words[i].cont)
-                    boxes.extend(self._line_boxes(pno, page, idx, term))
+                    col = color_of(term) if color_of else "#000000"
+                    boxes.extend(self._line_boxes(pno, page, idx, term, col))
         return boxes
 
-    def _line_boxes(self, pno: int, page: PageInfo, idx: list[int], term: str) -> list[Box]:
+    def _line_boxes(self, pno: int, page: PageInfo, idx: list[int], term: str, color: str = "#000000") -> list[Box]:
         out: dict[tuple, fitz.Rect] = {}
         for i in idx:
             w = page.words[i]
@@ -166,16 +170,17 @@ class Analysis:
             if page.ocr:
                 r = fitz.Rect(r.x0 - PAD_X, r.y0 - PAD_Y, r.x1 + PAD_X, r.y1 + PAD_Y)
             out[w.line] = out[w.line] | r if w.line in out else r
-        return [Box(pno, r, term) for r in out.values()]
+        return [Box(pno, r, term, color) for r in out.values()]
 
     # ---------- Schwärzen ----------
-    def redact(self, dst: str, terms: list[str], areas: list[tuple[int, fitz.Rect]] | None = None) -> int:
-        boxes = self.find_boxes(terms)
+    def redact(self, dst: str, terms: list[str], areas: list[tuple[int, fitz.Rect]] | None = None,
+               color_of=None, area_color: str = "#000000") -> int:
+        boxes = self.find_boxes(terms, color_of)
         for pno, rect in areas or []:
-            boxes.append(Box(pno, fitz.Rect(rect), "Bereich"))
+            boxes.append(Box(pno, fitz.Rect(rect), "Bereich", area_color))
         with open_doc(self.path) as doc:
             for b in boxes:
-                doc[b.page].add_redact_annot(b.rect, fill=(0, 0, 0))
+                doc[b.page].add_redact_annot(b.rect, fill=hex_rgb(b.color))
             for page in doc:
                 # Text darunter wird gelöscht, Bildpixel werden überschrieben (wichtig bei Scans)
                 page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
@@ -359,5 +364,5 @@ def extract_text(path: str, force_ocr: bool = False) -> str:
     return analyze(path, force_ocr).text
 
 
-def redact(src: str, dst: str, terms: list[str], force_ocr: bool = False) -> int:
-    return analyze(src, force_ocr).redact(dst, terms)
+def redact(src: str, dst: str, terms: list[str], force_ocr: bool = False, color_of=None) -> int:
+    return analyze(src, force_ocr).redact(dst, terms, color_of=color_of)

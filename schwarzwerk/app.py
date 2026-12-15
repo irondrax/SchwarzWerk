@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import html
+import json
 import os
 import re
 import subprocess
@@ -10,9 +11,9 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QCursor, QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSlider,
+    QApplication, QColorDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSlider,
     QSplitter, QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -60,14 +61,14 @@ class Saver(QThread):
     done = Signal(int)
     failed = Signal(str)
 
-    def __init__(self, doc, dst, terms, areas):
+    def __init__(self, doc, dst, terms, areas, colors: dict, area_color: str):
         super().__init__()
-        self.args = (doc, dst, terms, areas)
+        self.args = (doc, dst, terms, areas, colors, area_color)
 
     def run(self):
-        doc, dst, terms, areas = self.args
+        doc, dst, terms, areas, colors, area_color = self.args
         try:
-            self.done.emit(doc.redact(dst, terms, areas))
+            self.done.emit(doc.redact(dst, terms, areas, lambda t: colors.get(t, "#000000"), area_color))
         except Exception as e:  # noqa: BLE001
             self.failed.emit(str(e))
 
@@ -132,6 +133,9 @@ class MainWindow(QMainWindow):
         self.checked: dict[str, bool] = {}
         self.groups_on: dict[str, bool] = {g: True for g in detect.GROUPS}
         self.areas: list[tuple[int, object]] = []
+        self.term_colors: dict[str, str] = {}   # Begriff -> eigene Schwärzungsfarbe
+        self.cat_colors: dict[str, str] = json.loads(self.settings.value("cat_colors", "{}", type=str) or "{}")
+        self._legend: list[tuple[str, str]] = []
         self.boxes_all = []
         self.undo_stack: list[dict] = []
         self.redo_stack: list[dict] = []
@@ -283,6 +287,9 @@ class MainWindow(QMainWindow):
         self.tree.termHovered.connect(self.set_highlight)
         self.tree.categoryChange.connect(self.change_category)
         self.tree.termRemove.connect(self.remove_term)
+        self.tree.termColor.connect(self.pick_term_color)
+        self.tree.termColorReset.connect(self.reset_term_color)
+        self.tree.groupColor.connect(self.pick_group_color)
         self.tree.contextRequested = self.term_context
         all_btn = tool("Alle", "Alle sichtbaren Treffer schwärzen", lambda: self.check_all(True))
         none_btn = tool("Keine", "Keinen Treffer schwärzen", lambda: self.check_all(False))
@@ -400,10 +407,14 @@ class MainWindow(QMainWindow):
 
     # ================================================================ Einstellungen / Hilfe
     def open_settings(self):
-        dlg = SettingsDialog(self, self.opts, detect.nlp_available(), pdf.ocr_available())
+        dlg = SettingsDialog(self, {**self.opts, "cat_colors": self.cat_colors}, detect.nlp_available(),
+                             pdf.ocr_available())
         if not dlg.exec():
             return
         old, self.opts = self.opts, dlg.values()
+        self.cat_colors = self.opts.pop("cat_colors")
+        self._save_cat_colors()
+        self.refresh()
         self.settings.setValue("ner", self.opts["ner"])
         self.settings.setValue("ocr", self.opts["ocr"])
         self.settings.setValue("theme", self.opts["theme"])
@@ -444,11 +455,12 @@ class MainWindow(QMainWindow):
 
     def _snapshot(self) -> dict:
         return copy.deepcopy({"findings": self.findings, "checked": self.checked,
-                              "groups_on": self.groups_on, "areas": self.areas})
+                              "groups_on": self.groups_on, "areas": self.areas, "term_colors": self.term_colors})
 
     def _restore(self, s: dict):
         self.findings, self.checked = s["findings"], s["checked"]
         self.groups_on, self.areas = s["groups_on"], s["areas"]
+        self.term_colors = s["term_colors"]
         self._recompute_boxes()
         self.refresh()
 
@@ -560,6 +572,7 @@ class MainWindow(QMainWindow):
         self.path, self.doc = path, None
         self._ctx_cache = (None, {})
         self.findings, self.checked, self.areas, self.boxes_all = {}, {}, [], []
+        self.term_colors = {}
         self.groups_on = {g: True for g in detect.GROUPS}
         self.undo_stack.clear()
         self.redo_stack.clear()
@@ -742,7 +755,50 @@ class MainWindow(QMainWindow):
     def term_context(self, term: str, gpos):
         if term not in self.findings:
             return
-        self.tree.term_menu(term, self.findings[term], self.checked.get(term, False)).exec(gpos)
+        self.tree.term_menu(term, self.findings[term], self.checked.get(term, False),
+                            term in self.term_colors).exec(gpos)
+
+    # --- Schwärzungsfarben ---
+    def color_of(self, term: str) -> str:
+        group = detect.group_name(self.findings.get(term, ""))
+        return theme.redact_color(term, group, self.term_colors, self.cat_colors)
+
+    def area_color(self) -> str:
+        return theme.redact_color("", "Bereich", {}, self.cat_colors)
+
+    def pick_term_color(self, term: str):
+        if term not in self.findings:
+            return
+        c = QColorDialog.getColor(QColor(self.color_of(term)), self, f"Schwärzungsfarbe: {term}")
+        if c.isValid():
+            self._mutate(lambda: self.term_colors.__setitem__(term, c.name()), f"Farbe für „{term}“ geändert")
+
+    def reset_term_color(self, term: str):
+        if term in self.term_colors:
+            self._mutate(lambda: self.term_colors.pop(term), f"„{term}“ hat wieder die Kategorie-Farbe")
+
+    def pick_group_color(self, group: str):
+        cur = self.cat_colors.get(group, theme.REDACT_DEFAULT.get(group, "#000000"))
+        c = QColorDialog.getColor(QColor(cur), self, f"Schwärzungsfarbe: {group}")
+        if c.isValid():
+            self.cat_colors[group] = c.name()
+            self._save_cat_colors()
+            self.refresh()
+
+    def _save_cat_colors(self):
+        self.settings.setValue("cat_colors", json.dumps(self.cat_colors))
+
+    def _legend_for(self, terms: list[str], with_areas: bool) -> list[tuple[str, str]]:
+        """Kategorie -> Farbe für die Legende nach dem Speichern (nur verwendete Gruppen)."""
+        groups = {detect.group_name(self.findings.get(t, "")) for t in terms}
+        if with_areas:
+            groups.add("Bereich")
+        out = []
+        for g in theme.REDACT_ORDER:
+            if g in groups:
+                col = theme.redact_color("", g, {}, self.cat_colors)
+                out.append((g, col))
+        return out
 
     def jump_to(self, term: str):
         for b in self.boxes_all:
@@ -829,9 +885,8 @@ class MainWindow(QMainWindow):
             return
         active = set(self.active_terms())
         if self.doc.analysis:
-            boxes = [(b, b.term in active, theme.GROUP_COLORS[detect.group_of(self.findings.get(b.term, ""))])
-                     for b in self.boxes_all]
-            self.view.set_overlays(boxes, self.areas)
+            boxes = [(b, b.term in active, self.color_of(b.term)) for b in self.boxes_all]
+            self.view.set_overlays(boxes, self.areas, self.area_color())
         else:
             self._text_preview(active)
         found = {b.term for b in self.boxes_all}
@@ -880,7 +935,9 @@ class MainWindow(QMainWindow):
                                 "das Original wird nie überschrieben.")
             return False
         self.banner.start("Schwärze und speichere …", cancellable=False)
-        self.saver = Saver(self.doc, dst, active, list(self.areas))
+        colors = {t: self.color_of(t) for t in active}
+        self._legend = self._legend_for(active, bool(self.areas))
+        self.saver = Saver(self.doc, dst, active, list(self.areas), colors, self.area_color())
         self.saver.done.connect(lambda n: self._saved(dst, n))
         self.saver.failed.connect(self._save_failed)
         self.saver.finished.connect(self._update_actions)
@@ -909,6 +966,9 @@ class MainWindow(QMainWindow):
         box.setIconPixmap(theme.app_icon_pixmap(48))
         box.setText(f"<b>{n} Stellen geschwärzt</b> und gespeichert:<br>{html.escape(dst)}")
         extra = self.doc.analysis.cleanup if self.doc and self.doc.analysis and self.doc.is_pdf_like else []
+        legend = "".join(f"<tr><td><span style='background:{c};'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</span></td>"
+                         f"<td>&nbsp;{html.escape(g)}</td></tr>" for g, c in self._legend)
+        box.setText(box.text() + (f"<br><br><b>Legende</b><table>{legend}</table>" if legend else ""))
         box.setInformativeText(("Zusätzlich bereinigt: " + "; ".join(extra) + ".\n\n" if extra else "")
                                + "Bitte das Ergebnis vor der Weitergabe kurz prüfen.")
         open_file = box.addButton("Datei öffnen", QMessageBox.ActionRole)

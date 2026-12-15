@@ -1,5 +1,13 @@
 # Änderungen
 
+## 0.6.0 (unveröffentlicht)
+- Schwärzungsfarben: Jede Kategorie (Name, Adresse, Organisation, Sonstiges, Eigene Begriffe) bekommt eine eigene
+  Farbe – in der Vorschau und im gespeicherten Dokument.
+- Einzelne Begriffe können über Rechtsklick → „Schwärzungsfarbe …“ eine eigene Farbe erhalten.
+- Kategorie-Farben lassen sich in den Einstellungen ändern und auf Standard zurücksetzen.
+- Legende im Speicherdialog zeigt, welche Farbe welche Kategorie hat.
+- Word: Blöcke erscheinen in der Begriffsfarbe; der Nachbartext bleibt unverändert gefärbt.
+
 ## 0.5.0
 **Wichtig für Nutzer von 0.2–0.4:** Bitte diese Version einmalig manuell herunterladen (ZIP entpacken).
 Der Updater dieser alten Versionen hatte einen Fehler (siehe unten) und bricht bei 0.5.0 bewusst ab.

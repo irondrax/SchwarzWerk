@@ -27,6 +27,11 @@ Der Ablauf ist in drei Schritte gegliedert – oben im Fenster sichtbar: **1 Öf
 3. **Speichern (Strg+S):** Kopie `…_geschwaerzt.pdf/.docx`, danach „Datei öffnen“ oder „Ordner öffnen“.
    Das Original wird nie verändert. Beim Schließen mit ungespeicherter Arbeit fragt das Programm nach.
 
+**Schwärzungsfarben:** Jede Kategorie hat eine eigene Farbe (Name rot, Adresse blau, Organisation violett,
+Sonstiges grün). Rechtsklick auf einen Begriff → „Schwärzungsfarbe …“ setzt eine eigene Farbe für diesen Begriff;
+Rechtsklick auf eine Kategorie ändert die Farbe der ganzen Gruppe. Standardfarben stellen die Einstellungen wieder her.
+Die Legende nach dem Speichern erklärt die verwendeten Farben.
+
 **Einstellungen (⚙):** KI-Erkennung, OCR erzwingen, Design (wie Windows / hell / dunkel), Verlauf.
 **Hilfe (F1):** alle Tastenkürzel.
 

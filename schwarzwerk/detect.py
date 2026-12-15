@@ -45,6 +45,14 @@ GROUPS: dict[str, list[str]] = {
 }
 
 
+MANUAL_LABEL = "Eigene Begriffe"
+
+
+def group_name(category: str) -> str:
+    """Anzeige-/Farbgruppe für eine Kategorie (eigene Begriffe bilden eine eigene Gruppe)."""
+    return group_of(category) or MANUAL_LABEL
+
+
 def group_of(category: str) -> str | None:
     for g, cats in GROUPS.items():
         if category in cats:

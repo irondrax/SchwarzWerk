@@ -5,6 +5,7 @@ Fuß- und Endnoten, Kommentare sowie Hyperlink-Texte, Feldcodes und Hyperlink-Zi
 """
 from __future__ import annotations
 
+import copy
 import re
 from collections.abc import Iterator
 
@@ -55,22 +56,80 @@ def extract_text(path: str) -> str:
     return "\n".join("".join(t.text or "" for t in ts) for ts in _paragraph_texts(docx.Document(path)))
 
 
-def _redact_texts(ts: list, pattern: re.Pattern) -> int:
+def _norm(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _redact_texts(ts: list, pattern: re.Pattern, color_for=None) -> int:
+    """Ersetzt Treffer durch Blöcke. color_for(Treffertext) -> Hex färbt die Blöcke (optional).
+    Läufe werden dabei getrennt, damit nur die Blöcke die Farbe erhalten, nicht der Nachbartext."""
     full = "".join(t.text or "" for t in ts)
     matches = list(pattern.finditer(full))
     if not matches:
         return 0
     chars = list(full)
+    color_at: dict[int, str] = {}
     for m in matches:
+        col = color_for(m.group()) if color_for is not None else None
         for i in range(m.start(), m.end()):
             if not chars[i].isspace():
                 chars[i] = BLOCK
+                if col:
+                    color_at[i] = col
     new, pos = "".join(chars), 0
     for t in ts:  # Längen bleiben gleich -> Formatierung je Abschnitt bleibt erhalten
         n = len(t.text or "")
-        t.text = new[pos:pos + n]
+        seg_new = new[pos:pos + n]
+        cols = [color_at.get(pos + k) for k in range(n)]
+        if any(cols):
+            _split_run(t, seg_new, cols)
+        else:
+            t.text = seg_new
         pos += n
     return len(matches)
+
+
+def _split_run(t, text: str, cols: list) -> bool:
+    """Lauf mit einem w:t in Teilläufe aufspalten: gleiche Farbe bleibt zusammen.
+    Nur für einfache Läufe (genau ein w:t); sonst wird der Lauf komplett gefärbt."""
+    r = t.getparent()
+    if r is None or r.tag != qn("w:r") or len(r.findall(qn("w:t"))) != 1:
+        if any(cols):
+            color = next(c for c in cols if c)
+            _color_run(t, color)
+        t.text = text
+        return True
+    pieces: list[tuple[str, str | None]] = []
+    for ch, col in zip(text, cols):
+        if pieces and pieces[-1][1] == col:
+            pieces[-1] = (pieces[-1][0] + ch, col)
+        else:
+            pieces.append((ch, col))
+    if len(pieces) == 1 and pieces[0][1] is None:
+        t.text = text
+        return True
+    parent = r.getparent()
+    idx = parent.index(r)
+    for k, (piece, col) in enumerate(pieces):
+        nr = copy.deepcopy(r)
+        nt = nr.find(qn("w:t"))
+        nt.text = piece
+        nt.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        if col:
+            _color_run(nt, col)
+        parent.insert(idx + k, nr)
+    parent.remove(r)
+    return True
+
+
+def _color_run(t, color: str) -> None:
+    """Schriftfarbe des Laufs setzen, in dem das w:t-Element steht."""
+    from docx.shared import RGBColor
+    from docx.text.run import Run
+    r = t.getparent()
+    if r is None or r.tag != qn("w:r"):
+        return
+    Run(r, None).font.color.rgb = RGBColor.from_string(color.lstrip("#").upper())
 
 
 def build_pattern(terms: list[str]) -> re.Pattern | None:
@@ -82,16 +141,20 @@ def build_pattern(terms: list[str]) -> re.Pattern | None:
     return re.compile(r"(?<!\w)(?:" + alts + r")(?!\w)", re.IGNORECASE)
 
 
-def redact(src: str, dst: str, terms: list[str]) -> int:
+def redact(src: str, dst: str, terms: list[str], color_of=None) -> int:
     doc = docx.Document(src)
     pattern = build_pattern(terms)
+    lookup = {_norm(t): t for t in terms if t.strip()}
+    color_for = None
+    if color_of is not None:
+        color_for = lambda matched: color_of(lookup.get(_norm(matched), matched))  # noqa: E731
     count = 0
     for part, root in _xml_parts(doc):
         if pattern:
             for p in root.iter(W_P):
                 ts = _own_texts(p)
                 if ts:
-                    count += _redact_texts(ts, pattern)
+                    count += _redact_texts(ts, pattern, color_for)
                 for instr in _own_texts(p, W_INSTR):  # Feldcodes, z. B. HYPERLINK "mailto:…"
                     if instr.text and pattern.search(instr.text):
                         instr.text = pattern.sub(lambda m: "x" * len(m.group()), instr.text)
