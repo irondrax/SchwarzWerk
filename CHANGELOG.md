@@ -1,6 +1,6 @@
 # Änderungen
 
-## 0.6.0 (unveröffentlicht)
+## 0.6.0
 - Schwärzungsfarben: Jede Kategorie (Name, Adresse, Organisation, Sonstiges, Eigene Begriffe) bekommt eine eigene
   Farbe – in der Vorschau und im gespeicherten Dokument.
 - Einzelne Begriffe können über Rechtsklick → „Schwärzungsfarbe …“ eine eigene Farbe erhalten.
