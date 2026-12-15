@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
@@ -320,13 +320,16 @@ class FindingsTree(QTreeWidget):
         self._filter = text
 
     def _changed(self, it: QTreeWidgetItem, col: int):
+        """Nicht direkt weiterreichen: der Empfänger baut den Baum neu auf und würde das Element löschen,
+        während Qt noch dessen Signal verarbeitet (Absturz). Daher ans Ende der Ereignisschleife verschieben."""
         if col != 0:
             return
         on = it.checkState(0) == Qt.Checked
-        if it.data(0, ROLE_TERM):
-            self.termToggled.emit(it.data(0, ROLE_TERM), on)
-        elif it.data(0, ROLE_GROUP):
-            self.groupToggled.emit(it.data(0, ROLE_GROUP), on)
+        term, group = it.data(0, ROLE_TERM), it.data(0, ROLE_GROUP)
+        if term:
+            QTimer.singleShot(0, lambda: self.termToggled.emit(term, on))
+        elif group:
+            QTimer.singleShot(0, lambda: self.groupToggled.emit(group, on))
 
     def _clicked(self, it: QTreeWidgetItem, _col: int):
         if it.data(0, ROLE_TERM):

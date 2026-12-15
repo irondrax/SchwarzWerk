@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.6.2
+- Absturz behoben: Wer Begriffe oder Kategorien mehrmals hintereinander an- und abwählte, konnte das Programm
+  zum Absturz bringen.
+
 ## 0.6.1
 - Leere Scan-Seiten werden nicht mehr gelesen: Es entstehen keine Treffer und keine Balken mehr.
   Die Statuszeile nennt leere Seiten.

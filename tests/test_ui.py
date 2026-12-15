@@ -94,3 +94,30 @@ def test_stale_analysis_is_ignored(win):
     for w in (old, win.worker):
         w.wait(30000)
     QApplication.processEvents()
+
+
+def _term_item(win, term):
+    for i in range(win.tree.topLevelItemCount()):
+        top = win.tree.topLevelItem(i)
+        for j in range(top.childCount()):
+            if top.child(j).data(0, 256) == term:
+                return top.child(j)
+    raise AssertionError(f"{term} nicht in der Liste")
+
+
+def test_repeated_toggle_does_not_crash(win):
+    """Regression: Abhaken/Abwählen mehrfach hintereinander löste einen Absturz aus (Baum wurde im
+    eigenen Signal gelöscht). Jetzt wird das Signal verzögert verarbeitet."""
+    from PySide6.QtCore import Qt
+    term = "030 1234567"
+    for k in range(10):
+        _term_item(win, term).setCheckState(0, Qt.Unchecked if k % 2 == 0 else Qt.Checked)
+        QApplication.processEvents()
+    assert win.checked[term] is True
+    group = _term_item(win, term).parent().data(0, 257)  # ROLE_GROUP
+    for on in (False, True, False):
+        top = next(win.tree.topLevelItem(i) for i in range(win.tree.topLevelItemCount())
+                   if win.tree.topLevelItem(i).data(0, 257) == group)
+        top.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
+        QApplication.processEvents()
+    assert win.groups_on[group] is False
