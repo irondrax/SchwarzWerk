@@ -1,3 +1,4 @@
+from pathlib import Path
 """Oberflächen-Tests (ohne Bildschirm)."""
 import os
 
@@ -166,7 +167,7 @@ def test_drop_on_child_widget_opens_document(app, tmp_path):
     drop = QDropEvent(pos, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
     app.sendEvent(child, drop)
     app.processEvents()
-    assert w.path == str(f)
+    assert Path(w.path) == f  # Qt liefert Pfade mit "/" – unter Windows sonst Unterschied
     w._force_close = True
     w.close()
 
