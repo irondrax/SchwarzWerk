@@ -44,6 +44,28 @@ def _get(url: str, timeout: int = 30) -> bytes:
             return r.read()
 
 
+class UpdateCancelled(Exception):
+    pass
+
+
+def _download(url: str, progress=None, timeout: int = 60) -> bytes:
+    """Streamt die Datei in Blöcken. progress(geladen, gesamt) wird laufend aufgerufen;
+    liefert progress False, wird abgebrochen."""
+    with allow_update_hosts():
+        req = urllib.request.Request(url, headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
+            total = int(r.headers.get("Content-Length") or 0)
+            buf = bytearray()
+            while True:
+                chunk = r.read(64 * 1024)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if progress and progress(len(buf), total) is False:
+                    raise UpdateCancelled()
+            return bytes(buf)
+
+
 def check() -> UpdateInfo | None:
     """Neuere Version zurückgeben oder None."""
     try:
@@ -78,25 +100,50 @@ def update_script(src: Path, app_dir: Path, pid: int, tmp: Path) -> str:
     WICHTIG: nur überschreiben/ergänzen (/E) – niemals /MIR, das würde fremde Dateien im Ordner löschen."""
     return ("@echo off\r\n"
             "title SchwarzWerk wird aktualisiert\r\n"
+            "echo.\r\n"
+            "echo  SchwarzWerk wird aktualisiert. Bitte dieses Fenster nicht schliessen.\r\n"
+            "echo.\r\n"
             ":warten\r\n"
             f'tasklist /FI "PID eq {pid}" | find "{pid}" >nul && (timeout /t 1 >nul & goto warten)\r\n'
-            f'robocopy "{src}" "{app_dir}" /E /R:5 /W:1 /NFL /NDL /NJH /NJS >nul\r\n'
+            "echo  Programm beendet. Dateien werden kopiert:\r\n"
+            f'robocopy "{src}" "{app_dir}" /E /ETA /R:5 /W:1 /NP\r\n'
+            "echo.\r\n"
+            "echo  Fertig. SchwarzWerk wird neu gestartet ...\r\n"
+            "timeout /t 2 >nul\r\n"
             f'start "" "{app_dir / "SchwarzWerk.exe"}"\r\n'
             f'rmdir /s /q "{tmp}"\r\n')
 
 
-def download_and_install(info: UpdateInfo) -> None:
+def download_and_install(info: UpdateInfo, status=None) -> None:
     """Lädt das Update, prüft die Prüfsumme und startet ein Hilfsskript, das nach dem
-    Beenden des Programms die Dateien ersetzt und SchwarzWerk neu startet."""
+    Beenden des Programms die Dateien ersetzt und SchwarzWerk neu startet.
+
+    status(phase, fraction, text) meldet den Fortschritt; fraction None = unbestimmt.
+    status-Rückgabe False bricht ab (nur während des Herunterladens wirksam)."""
+    def say(phase, frac, text):
+        return status(phase, frac, text) if status else True
+
     if not is_frozen():
         raise RuntimeError("Automatische Updates sind nur in der installierten EXE-Version möglich.")
     if not info.sha_url:
         raise RuntimeError("Das Release enthält keine Prüfsumme – Update aus Sicherheitsgründen abgebrochen.")
-    blob = _get(info.zip_url, timeout=300)
+
+    def dl_progress(done, total):
+        mb = lambda b: f"{b / 1048576:.1f}"  # noqa: E731
+        frac = (done / total) if total else None
+        text = f"{mb(done)} von {mb(total)} MB" if total else f"{mb(done)} MB"
+        return say("download", frac, text)
+
+    try:
+        blob = _download(info.zip_url, dl_progress, timeout=60)
+    except UpdateCancelled:
+        raise RuntimeError("Update abgebrochen.")
+    say("verify", None, "Prüfe Prüfsumme …")
     expected = _get(info.sha_url).decode().split()[0].lower()
     if hashlib.sha256(blob).hexdigest().lower() != expected:
         raise RuntimeError("Prüfsumme stimmt nicht – Download beschädigt oder manipuliert. Update abgebrochen.")
 
+    say("extract", None, "Entpacke Update …")
     tmp = Path(tempfile.mkdtemp(prefix="schwarzwerk_update_"))
     zpath = tmp / ASSET
     zpath.write_bytes(blob)
@@ -114,5 +161,7 @@ def download_and_install(info: UpdateInfo) -> None:
     script = tmp / "update.cmd"
     script.write_text(update_script(src, app_dir, os.getpid(), tmp),
                       encoding="mbcs" if os.name == "nt" else "utf-8")
-    subprocess.Popen(["cmd", "/c", str(script)], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    say("install", None, "Installation startet – SchwarzWerk wird gleich geschlossen.")
+    # Sichtbares Konsolenfenster: zeigt die kopierten Dateien und den Fortschritt der Installation.
+    subprocess.Popen(["cmd", "/c", str(script)], creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
                      close_fds=True)

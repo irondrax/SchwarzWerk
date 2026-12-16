@@ -101,3 +101,53 @@ def test_entity_filter_rejects_noise():
     assert not detect._plausible_entity("Sk\nen")
     assert detect._plausible_entity("Lukas Brenner")
     assert detect._plausible_entity("Uniklinik Freiburg")
+
+
+def _scan_with_signature(path):
+    """Scan (nur Bild): Textzeile und eine geschwungene Unterschrift darunter."""
+    import pymupdf as f
+    img = np.full((1170, 827), 250, np.uint8)
+    t = np.linspace(0, 1, 400)
+    px, py = (120 + 500 * t).astype(int), (950 + 50 * np.sin(t * 9) - 30 * t).astype(int)
+    for x, y in zip(px, py):
+        img[max(0, y - 3):y + 3, max(0, x - 3):x + 3] = 25
+    d = f.open()
+    p = d.new_page(width=595, height=842)
+    p.insert_image(p.rect, pixmap=f.Pixmap(f.csGRAY, 827, 1170, img.tobytes(), 0))
+    d.save(path)
+
+
+def test_signature_candidate_on_scan(tmp_path):
+    path = str(tmp_path / "unterschrift.pdf")
+    _scan_with_signature(path)
+    an = pdf.analyze(path, parallel=False)
+    assert an.signature_terms() == ["Unterschrift 1"]
+    (pno, rect) = an.signatures[0]
+    assert pno == 0 and 60 < rect.x0 < 120 and rect.height > 20  # Punkte, nicht Pixel
+    out = str(tmp_path / "out.pdf")
+    an.redact(out, ["Unterschrift 1"], color_of=lambda t: "#000000")
+    with pdf.fitz.open(out) as d:
+        pix = d[0].get_pixmap(dpi=72, clip=rect)
+        dark = sum(1 for i in range(0, len(pix.samples), 3) if pix.samples[i] < 60)
+        assert dark / (pix.width * pix.height) > 0.9  # Bereich ist geschwärzt, kein Strich mehr sichtbar
+
+
+def test_word_signature_picture_is_replaced(tmp_path):
+    import io
+    import docx as dx
+    from docx.shared import Cm
+    from schwarzwerk import docx_redact
+    png = io.BytesIO()
+    img = np.full((120, 400), 255, np.uint8)
+    for x in range(20, 380):
+        img[60 + int(20 * np.sin(x / 30)), x] = 0
+    png.write(fitz.Pixmap(fitz.csGRAY, 400, 120, img.tobytes(), 0).tobytes("png"))
+    d = dx.Document()
+    d.add_paragraph("Hallo")
+    d.add_paragraph().add_run().add_picture(io.BytesIO(png.getvalue()), width=Cm(5), height=Cm(1.5))
+    src, out = tmp_path / "s.docx", tmp_path / "o.docx"
+    d.save(src)
+    assert docx_redact.signature_terms(dx.Document(src)) == ["Unterschrift 1"]
+    docx_redact.redact(str(src), str(out), ["Unterschrift 1"], lambda t: "#c92a2a")
+    part = docx_redact.signature_pictures(dx.Document(out))[0][0]
+    assert fitz.Pixmap(part.blob).pixel(3, 3)[:3] == (201, 42, 42)

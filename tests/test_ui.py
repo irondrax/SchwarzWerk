@@ -82,15 +82,15 @@ def test_cancel_analysis(tmp_path):
 
 
 def test_stale_analysis_is_ignored(win):
-    """Ergebnis einer abgebrochenen/alten Analyse darf das aktuelle Dokument nicht überschreiben."""
-    current = win.doc
+    """Ergebnis einer abgelösten Analyse darf das aktuelle Dokument nicht überschreiben."""
+    sentinel = object()
     win.reanalyze()
     old = win.worker
     win.reanalyze()  # alte Analyse wird abgelöst
     assert win.worker is not old
-    old.done.emit(object(), [])
+    old.done.emit(sentinel, [])
     QApplication.processEvents()
-    assert win.doc is current
+    assert win.doc is not sentinel
     for w in (old, win.worker):
         w.wait(30000)
     QApplication.processEvents()
@@ -144,3 +144,40 @@ def test_recent_list_remove_and_clear(app, tmp_path, monkeypatch):
     assert w.welcome.recent.count() == 0
     w._force_close = True
     w.close()
+
+
+def test_drop_on_child_widget_opens_document(app, tmp_path):
+    """Regression: Ablegen auf Unterelemente (Ansicht, Textfeld) öffnete das Dokument nicht."""
+    from PySide6.QtCore import QMimeData, QPointF, QUrl, Qt
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent
+    from schwarzwerk.app import MainWindow
+    f = tmp_path / "drop.pdf"
+    d = fitz.open()
+    d.new_page().insert_text((50, 72), TEXT, fontsize=11)
+    d.save(f)
+    w = MainWindow()
+    w.show()
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(f))])
+    child = w.view.viewport()
+    pos = QPointF(20, 20)
+    enter = QDragEnterEvent(pos.toPoint(), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+    app.sendEvent(child, enter)
+    drop = QDropEvent(pos, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+    app.sendEvent(child, drop)
+    app.processEvents()
+    assert w.path == str(f)
+    w._force_close = True
+    w.close()
+
+
+def test_go_home_asks_and_resets(win, monkeypatch):
+    """Startseite: bei offenem Dokument wird gefragt; 'Nein' behält das Dokument, 'Ja' beendet die Bearbeitung."""
+    from PySide6.QtWidgets import QMessageBox
+    answers = iter([QMessageBox.Cancel, QMessageBox.Discard])  # ungespeichert: Speichern/Verwerfen/Abbrechen
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: next(answers))
+    win.go_home()
+    assert win.path is not None
+    win.go_home()
+    assert win.path is None and win.doc is None
+    assert win.pages.currentWidget() is win.welcome

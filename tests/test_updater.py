@@ -31,7 +31,8 @@ def test_checksum_mismatch_aborts(monkeypatch):
         z.writestr("SchwarzWerk.exe", b"x")
     blob = buf.getvalue()
     monkeypatch.setattr(updater, "is_frozen", lambda: True)
-    monkeypatch.setattr(updater, "_get", lambda url, timeout=30: blob if url.endswith(".zip") else b"0" * 64)
+    monkeypatch.setattr(updater, "_download", lambda url, progress=None, timeout=60: blob)
+    monkeypatch.setattr(updater, "_get", lambda url, timeout=30: b"0" * 64)
     info = updater.UpdateInfo("9.9", "", "https://github.com/x.zip", "https://github.com/x.sha256")
     with pytest.raises(RuntimeError, match="Prüfsumme"):
         updater.download_and_install(info)
@@ -65,3 +66,35 @@ def test_find_app_root(tmp_path):
     (tmp_path / "c").mkdir()
     with pytest.raises(RuntimeError):
         updater.find_app_root(tmp_path / "c")
+
+
+def test_download_reports_progress_and_can_cancel(monkeypatch):
+    """Der Download meldet laufend den Fortschritt und lässt sich abbrechen."""
+    import io
+
+    class FakeResp(io.BytesIO):
+        def __init__(self, data):
+            super().__init__(data)
+            self.headers = {"Content-Length": str(len(data))}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    data = b"x" * (3 * 64 * 1024 + 10)
+    monkeypatch.setattr(updater.urllib.request, "urlopen", lambda req, timeout=0: FakeResp(data))
+    seen = []
+    out = updater._download("https://github.com/x.zip", lambda d, t: seen.append((d, t)))
+    assert out == data
+    assert seen[-1] == (len(data), len(data)) and len(seen) >= 3
+    with pytest.raises(updater.UpdateCancelled):
+        updater._download("https://github.com/x.zip", lambda d, t: False)
+
+
+def test_console_update_script_shows_progress():
+    from pathlib import Path
+    script = updater.update_script(Path("C:/tmp/neu"), Path("C:/App"), 1, Path("C:/tmp"))
+    assert "/ETA" in script and "/MIR" not in script.upper()
+    assert "wird aktualisiert" in script

@@ -10,10 +10,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QColorDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSlider,
+    QApplication, QColorDialog, QDialog, QDialogButtonBox, QProgressBar, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSlider,
     QSplitter, QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -87,17 +87,79 @@ class UpdateChecker(QThread):
 class UpdateInstaller(QThread):
     ok = Signal()
     failed = Signal(str)
+    status = Signal(str, object, str)   # Phase, Anteil (0..1 oder None), Text
 
     def __init__(self, info):
         super().__init__()
         self.info = info
+        self.cancel = False
+
+    def _status(self, phase, frac, text):
+        self.status.emit(phase, frac, text)
+        return not self.cancel
 
     def run(self):
         try:
-            updater.download_and_install(self.info)
+            updater.download_and_install(self.info, self._status)
             self.ok.emit()
         except Exception as e:  # noqa: BLE001
             self.failed.emit(str(e))
+
+
+class UpdateDialog(QDialog):
+    """Fortschrittsfenster für das Update: zeigt Phase, Balken und Dateigröße."""
+    PHASES = [("download", "1  Herunterladen"), ("verify", "2  Prüfsumme prüfen"),
+              ("extract", "3  Entpacken"), ("install", "4  Installieren")]
+
+    def __init__(self, parent, version: str):
+        super().__init__(parent)
+        self.setWindowTitle(f"Update auf Version {version}")
+        self.setModal(True)
+        self.setMinimumWidth(460)
+        lay = QVBoxLayout(self)
+        self.steps = {}
+        for key, label in self.PHASES:
+            lab = QLabel(label)
+            self.steps[key] = lab
+            lay.addWidget(lab)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.detail = QLabel("Starte …")
+        self.detail.setProperty("muted", True)
+        lay.addWidget(self.bar)
+        lay.addWidget(self.detail)
+        self.hint = QLabel("🔒 Es werden nur die Programmdateien von GitHub geladen. Ihre Dokumente bleiben auf diesem PC.")
+        self.hint.setWordWrap(True)
+        self.hint.setProperty("muted", True)
+        lay.addWidget(self.hint)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+        self.buttons.button(QDialogButtonBox.Cancel).setText("Abbrechen")
+        lay.addWidget(self.buttons)
+        self._phase = None
+
+    def set_status(self, phase: str, frac, text: str):
+        order = [k for k, _ in self.PHASES]
+        if phase in order:
+            for i, key in enumerate(order):
+                lab = self.steps[key]
+                done = i < order.index(phase)
+                cur = key == phase
+                mark = "✓ " if done else ("➜ " if cur else "   ")
+                lab.setText(f"{mark}{dict(self.PHASES)[key]}")
+                lab.setStyleSheet(f"font-weight:{600 if cur else 400};"
+                                  f"color:{theme.ACCENT if cur else ('#2f9e44' if done else '#868e96')};")
+        if frac is None:
+            self.bar.setRange(0, 0)
+        else:
+            self.bar.setRange(0, 1000)
+            self.bar.setValue(int(frac * 1000))
+        self.detail.setText(text)
+
+    def finish(self, text: str):
+        self.bar.setRange(0, 1000)
+        self.bar.setValue(1000)
+        self.detail.setText(text)
+        self.buttons.hide()
 
 
 
@@ -134,6 +196,13 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(theme.app_icon())
         self.resize(1360, 860)
         self.setAcceptDrops(True)
+        QApplication.instance().installEventFilter(self)
+        self.drop_hint = QLabel("Dokument hier ablegen", self)
+        self.drop_hint.setAlignment(Qt.AlignCenter)
+        self.drop_hint.setStyleSheet(f"border:3px dashed {theme.ACCENT}; border-radius:14px; "
+                                     f"background:{theme.colors()['bg']}cc; color:{theme.ACCENT};"
+                                     "font-size:20pt; font-weight:600;")
+        self.drop_hint.hide()
 
         self.path: str | None = None
         self.doc: engine.Document | None = None
@@ -194,6 +263,9 @@ class MainWindow(QMainWindow):
         self.steps = StepIndicator()
         self.file_label = QLabel()
         self.file_label.setProperty("muted", True)
+        self.home_btn = tool("Startseite", "Zur Startseite – die aktuelle Bearbeitung wird beendet (Strg+H)",
+                             self.go_home, icon="home")
+        self.home_btn.setEnabled(False)
         self.open_btn = tool("Öffnen", "Dokument öffnen (Strg+O)", self.open_dialog)
         self.settings_btn = tool("Einstellungen", "Einstellungen", self.open_settings, icon="gear")
         self.help_btn = tool("Hilfe", "Tastenkürzel und Hilfe (F1)", self.show_help, icon="help")
@@ -210,6 +282,7 @@ class MainWindow(QMainWindow):
         h.addStretch()
         h.addWidget(self.file_label)
         h.addSpacing(12)
+        h.addWidget(self.home_btn)
         for w in (self.open_btn, self.settings_btn, self.help_btn, self.upd_btn):
             h.addWidget(w)
         h.addSpacing(8)
@@ -354,6 +427,7 @@ class MainWindow(QMainWindow):
             self.addAction(a)
         act("Ctrl+O", self.open_dialog)
         act("Ctrl+S", self.save)
+        act("Ctrl+H", self.go_home)
         act("Ctrl+Z", self.undo)
         act("Ctrl+Y", self.redo)
         act("Ctrl+Shift+Z", self.redo)
@@ -405,16 +479,27 @@ class MainWindow(QMainWindow):
                                 "SchwarzWerk wird dazu neu gestartet.") != QMessageBox.Yes:
             return
         self.upd_btn.setEnabled(False)
-        self.status.showMessage("Lade Update herunter …")
+        self.status.showMessage("Update wird installiert …")
         self._inst = UpdateInstaller(info)
+        self._udlg = UpdateDialog(self, info.version)
+        self._inst.status.connect(self._udlg.set_status)
         self._inst.ok.connect(self._update_ready)
-        self._inst.failed.connect(lambda m: self._update_error(f"Update fehlgeschlagen:\n{m}"))
+        self._inst.failed.connect(self._update_failed)
+        self._udlg.buttons.rejected.connect(lambda: setattr(self._inst, "cancel", True))
         self._inst.start()
+        self._udlg.show()
+
+    def _update_failed(self, msg: str):
+        self._udlg.hide()
+        self.upd_btn.setEnabled(True)
+        self.status.showMessage("Bereit.")
+        QMessageBox.warning(self, "Update fehlgeschlagen", msg)
 
     def _update_ready(self):
         self._force_close = True
-        QMessageBox.information(self, "Update", "Update geprüft und bereit. SchwarzWerk startet jetzt neu.")
-        QApplication.quit()
+        self._udlg.finish("Fertig. SchwarzWerk schließt sich – im Konsolenfenster sehen Sie den Fortschritt "
+                          "der Installation.")
+        QTimer.singleShot(1500, QApplication.quit)
 
     # ================================================================ Einstellungen / Hilfe
     def open_settings(self):
@@ -509,6 +594,44 @@ class MainWindow(QMainWindow):
         self.redo_btn.setEnabled(bool(self.redo_stack))
         self.steps.set_step(self._step)
 
+    def go_home(self):
+        """Zur Startseite. Bei offenem Dokument wird zuerst gefragt, weil die Bearbeitung dann endet."""
+        if not self.path:
+            return
+        if self.dirty:
+            if not self._confirm_discard():
+                return
+        elif QMessageBox.question(self, "Zur Startseite",
+                                  f"Die Bearbeitung von „{Path(self.path).name}“ wird beendet.\n\n"
+                                  "Wirklich zur Startseite zurückkehren?",
+                                  QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self._stop_worker()
+        self._reset_document()
+        self.pages.setCurrentWidget(self.welcome)
+        self.status.showMessage("Bereit – alle Daten bleiben auf diesem PC.")
+
+    def _reset_document(self):
+        self.path, self.doc = None, None
+        self.findings, self.checked, self.areas, self.boxes_all = {}, {}, [], []
+        self.term_colors = {}
+        self.groups_on = {g: True for g in detect.GROUPS}
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self.dirty = False
+        self.search.clear()
+        self.area_btn.setChecked(False)
+        self.mode_btn.setChecked(False)
+        self.tree.clear()
+        self.summary.clear()
+        self.view.clear_document()
+        self.thumbs.clear()
+        self.file_label.clear()
+        self.home_btn.setEnabled(False)
+        self.setWindowTitle("SchwarzWerk")
+        self._refresh_recent()
+        self._update_actions()
+
     def _confirm_discard(self) -> bool:
         if not self.doc or not self.dirty:
             return True
@@ -563,6 +686,47 @@ class MainWindow(QMainWindow):
         self._refresh_recent()
 
     # ================================================================ Drag & Drop
+    # Ereignisse werden an der Anwendung abgefangen, bevor Unterelemente (Ansicht, Textfeld, Liste) sie
+    # verschlucken. So funktioniert Ablegen überall im Fenster.
+    def _drop_targets_here(self, obj) -> bool:
+        return obj is self or (isinstance(obj, QWidget) and self.isAncestorOf(obj))
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop, QEvent.DragLeave) \
+                and self._drop_targets_here(obj):
+            if t == QEvent.DragLeave:
+                self._set_drop_hint(False)
+                return False
+            if not ev.mimeData().hasUrls():
+                return False
+            if t in (QEvent.DragEnter, QEvent.DragMove):
+                ev.acceptProposedAction()
+                self._set_drop_hint(True)
+                return True
+            # Drop
+            self._set_drop_hint(False)
+            ev.acceptProposedAction()
+            urls = [u.toLocalFile() for u in ev.mimeData().urls() if u.isLocalFile()]
+            if urls:
+                self.load(urls[0])
+                if len(urls) > 1:
+                    QMessageBox.information(self, "Mehrere Dateien",
+                                            f"Es wird nur die erste Datei geöffnet:\n{Path(urls[0]).name}\n\n"
+                                            f"Die übrigen {len(urls) - 1} Datei(en) bitte einzeln öffnen.")
+            return True
+        return super().eventFilter(obj, ev)
+
+    def _set_drop_hint(self, on: bool):
+        if on and self.pages.currentWidget() is not None:
+            from PySide6.QtCore import QPoint, QRect
+            origin = self.pages.mapTo(self, QPoint(0, 0))
+            self.drop_hint.setGeometry(QRect(origin, self.pages.size()).adjusted(6, 6, -6, -6))
+            self.drop_hint.raise_()
+            self.drop_hint.show()
+        else:
+            self.drop_hint.hide()
+
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
             e.acceptProposedAction()
@@ -607,6 +771,7 @@ class MainWindow(QMainWindow):
         self.pages.setCurrentWidget(self.workspace)
         self.file_label.setText(Path(path).name)
         self.setWindowTitle(f"{Path(path).name} – SchwarzWerk")
+        self.home_btn.setEnabled(True)
         self._remember(path)
         if h is pdf:  # sofort originalgetreu anzeigen – Analyse/OCR läuft im Hintergrund
             try:
@@ -713,6 +878,10 @@ class MainWindow(QMainWindow):
         old = dict(self.checked)
         self.findings = {f.text: f.category for f in detect.unique_terms(findings)}
         self.findings.update(manual)
+        # Unterschriften: Vorschläge aus der Dokumentanalyse, standardmäßig aktiv
+        if self.doc:
+            for t in self.doc.signature_terms():
+                self.findings[t] = "UNTERSCHRIFT"
         self.checked = {t: old.get(t, True) for t in self.findings}
 
     def _recompute_boxes(self):

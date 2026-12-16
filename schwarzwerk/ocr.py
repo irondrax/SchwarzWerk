@@ -193,3 +193,47 @@ def page_is_blank(page, dpi: int = 150) -> bool:
     bg = float(np.median(img))
     ink = np.count_nonzero(img < bg - 45)
     return ink / img.size < 0.0015
+
+
+def find_ink_components(gray: np.ndarray, dpi: int, exclude: np.ndarray | None = None):
+    """Zusammenhängende Tintenflecken (Handschrift, Zeichnungen). Liefert Rechtecke in Pixeln:
+    (x0, y0, x1, y1, Tintenpixel). Text (exclude-Maske) wird vorher ausgeblendet.
+    Arbeitet auf halber Auflösung; Striche einer Unterschrift werden per Dilatation verbunden."""
+    h, w = gray.shape
+    ink = gray < (np.median(gray) - 45)
+    if exclude is not None:
+        ink &= ~exclude
+    h2, w2 = h // 2 * 2, w // 2 * 2
+    ds = ink[:h2, :w2].reshape(h2 // 2, 2, w2 // 2, 2).max(axis=(1, 3))
+    dil = np.zeros_like(ds)
+    for dy in range(-2, 3):
+        for dx in range(-2, 3):
+            ys = slice(max(0, dy), ds.shape[0] + min(0, dy))
+            yd = slice(max(0, -dy), ds.shape[0] + min(0, -dy))
+            xs = slice(max(0, dx), ds.shape[1] + min(0, dx))
+            xd = slice(max(0, -dx), ds.shape[1] + min(0, -dx))
+            dil[yd, xd] |= ds[ys, xs]
+    label = np.zeros(dil.shape, dtype=np.int32)
+    out = []
+    cur = 0
+    H, W = dil.shape
+    for y0, x0 in zip(*np.nonzero(dil)):
+        if label[y0, x0]:
+            continue
+        cur += 1
+        stack = [(y0, x0)]
+        label[y0, x0] = cur
+        ys, xs = [], []
+        while stack:
+            y, x = stack.pop()
+            ys.append(y)
+            xs.append(x)
+            for ny, nx in ((y - 1, x), (y + 1, x), (y, x - 1), (y, x + 1)):
+                if 0 <= ny < H and 0 <= nx < W and dil[ny, nx] and not label[ny, nx]:
+                    label[ny, nx] = cur
+                    stack.append((ny, nx))
+        bx0, bx1 = min(xs) * 2, (max(xs) + 1) * 2
+        by0, by1 = min(ys) * 2, (max(ys) + 1) * 2
+        n_ink = int(np.count_nonzero(ink[by0:by1, bx0:bx1]))
+        out.append((bx0, by0, min(bx1, w), min(by1, h), n_ink))
+    return out

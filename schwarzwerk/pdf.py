@@ -8,6 +8,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 import pymupdf as fitz
 
 from .theme import hex_rgb
@@ -108,12 +109,70 @@ class Box:
     color: str = "#000000"
 
 
+SIG_MIN_W, SIG_MIN_H = 30.0, 6.0      # Punkte
+SIG_MAX_W_FRAC, SIG_MAX_H_FRAC = 0.5, 0.15  # Anteil der Seite
+
+
+def _sig_shape_ok(w: float, h: float, pw: float, ph: float, aspect: float = 1.6) -> bool:
+    if w < SIG_MIN_W or h < SIG_MIN_H:
+        return False
+    if w > SIG_MAX_W_FRAC * pw or h > SIG_MAX_H_FRAC * ph:
+        return False
+    return w / h >= aspect
+
+
+def _dedupe(rects: list) -> list:
+    out = []
+    for r in rects:
+        if all((r & o).get_area() <= 0.5 * min(r.get_area(), o.get_area()) for o in out):
+            out.append(r)
+    return out
+
+
+def signature_rects(page, words: list, is_scan: bool, dpi: int = 150) -> list:
+    """Unterschrifts-Kandidaten einer Seite (Rechtecke in Punkten):
+    - eingebettete Bilder in Unterschriftsgröße (z. B. eingefügte Unterschriftsdatei),
+    - bei Scans: Tintenflecken in Unterschriftsgröße, die kein Text sind."""
+    from . import ocr
+    pw, ph = page.rect.width, page.rect.height
+    rects = []
+    try:
+        for info in page.get_image_info():
+            r = fitz.Rect(info["bbox"]) & page.rect
+            if not r.is_empty and _sig_shape_ok(r.width, r.height, pw, ph, aspect=1.3):
+                rects.append(r)
+    except Exception:
+        pass
+    if is_scan:
+        pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY, alpha=False)
+        gray = ocr._to_array(pix)
+        exclude = np.zeros(gray.shape, dtype=bool)
+        k = dpi / 72.0
+        for w in words:
+            x0, y0 = max(0, int(w.rect.x0 * k) - 3), max(0, int(w.rect.y0 * k) - 3)
+            x1, y1 = int(w.rect.x1 * k) + 3, int(w.rect.y1 * k) + 3
+            exclude[y0:y1, x0:x1] = True
+        for x0, y0, x1, y1, n in ocr.find_ink_components(gray, dpi, exclude):
+            area = max(1, (x1 - x0) * (y1 - y0))
+            r = fitz.Rect(x0, y0, x1, y1) * (72.0 / dpi)
+            if _sig_shape_ok(r.width, r.height, pw, ph) and 0.03 <= n / area <= 0.5:
+                rects.append(r)
+    return _dedupe(sorted(rects, key=lambda r: (r.y0, r.x0)))
+
+
+SIG_PREFIX = "Unterschrift "
+
+
 @dataclass
 class Analysis:
     """Einmal gelesenes Dokument (inkl. OCR-Ergebnis) – Grundlage für Vorschau und Schwärzung."""
     path: str
     pages: list[PageInfo] = field(default_factory=list)
     cleanup: list[str] = field(default_factory=list)
+    signatures: list[tuple[int, fitz.Rect]] = field(default_factory=list)  # Kandidaten: (Seite, Rechteck)
+
+    def signature_terms(self) -> list[str]:
+        return [f"{SIG_PREFIX}{k + 1}" for k in range(len(self.signatures))]
     sizes: list[tuple[float, float]] = field(default_factory=list)
 
     @property
@@ -161,6 +220,11 @@ class Analysis:
                             idx.append(page.words[i].cont)
                     col = color_of(term) if color_of else "#000000"
                     boxes.extend(self._line_boxes(pno, page, idx, term, col))
+        wanted = set(terms)
+        for k, (pno, rect) in enumerate(self.signatures):
+            term = f"{SIG_PREFIX}{k + 1}"
+            if term in wanted:
+                boxes.append(Box(pno, fitz.Rect(rect), term, color_of(term) if color_of else "#000000"))
         return boxes
 
     def _line_boxes(self, pno: int, page: PageInfo, idx: list[int], term: str, color: str = "#000000") -> list[Box]:
@@ -332,6 +396,16 @@ def analyze(path: str, force_ocr: bool = False, progress=None, parallel: bool = 
         words_raw, used_ocr = raw[pno]
         words = _make_words(words_raw)
         an.pages.append(PageInfo(words, dehyphenate(_words_text(words)), used_ocr, pno in blank_pages))
+    # Unterschriften: Kandidaten je Seite (Bilder und Tintenflecken auf Scans, kein Text)
+    with open_doc(path) as doc:
+        for pno, info in enumerate(an.pages):
+            if pno in blank_pages:
+                continue
+            page = doc[pno]
+            if not (info.ocr or page.get_images()):
+                continue
+            for r in signature_rects(page, info.words, info.ocr):
+                an.signatures.append((pno, r))
     return an
 
 

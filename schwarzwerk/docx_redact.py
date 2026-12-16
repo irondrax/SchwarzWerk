@@ -143,6 +143,7 @@ def build_pattern(terms: list[str]) -> re.Pattern | None:
 
 def redact(src: str, dst: str, terms: list[str], color_of=None) -> int:
     doc = docx.Document(src)
+    count_sig = redact_signatures(doc, terms, color_of)
     pattern = build_pattern(terms)
     lookup = {_norm(t): t for t in terms if t.strip()}
     color_for = None
@@ -173,4 +174,61 @@ def redact(src: str, dst: str, terms: list[str], color_of=None) -> int:
     for attr in ("author", "last_modified_by", "title", "subject", "keywords", "comments", "category"):
         setattr(cp, attr, "")
     doc.save(dst)
-    return count
+    return count + count_sig
+
+
+# ---------------------------------------------------------------- Unterschriften (eingefügte Bilder)
+EMU_PER_CM = 360000
+
+
+def signature_pictures(doc) -> list:
+    """Eingebettete Bilder in Unterschriftsgröße (Vorschlag): (Bild-Teil, Größe in cm)."""
+    out = []
+    for shape in doc.inline_shapes:
+        try:
+            w, h = shape.width / EMU_PER_CM, shape.height / EMU_PER_CM
+            if h < 0.4 or h > 3.5 or w > 9 or w / h < 1.3:
+                continue
+            blip = shape._inline.xpath(".//a:blip/@r:embed")
+            if not blip:
+                continue
+            part = doc.part.related_parts[blip[0]]
+            out.append((part, round(w, 1), round(h, 1)))
+        except Exception:
+            continue
+    return out
+
+
+def _png_solid(w: int, h: int, rgb: tuple[int, int, int]) -> bytes:
+    """Minimale PNG-Datei mit einer Farbe (ohne Zusatzbibliothek)."""
+    import struct
+    import zlib
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    raw = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def signature_terms(doc) -> list[str]:
+    from .pdf import SIG_PREFIX
+    return [f"{SIG_PREFIX}{k + 1}" for k in range(len(signature_pictures(doc)))]
+
+
+def redact_signatures(doc, terms: list[str], color_of=None) -> int:
+    """Ausgewählte Unterschriftsbilder durch einfarbige Flächen ersetzen (Bild wird nicht mehr angezeigt)."""
+    from .pdf import SIG_PREFIX
+    from .theme import hex_rgb
+    n = 0
+    wanted = set(terms)
+    for k, (part, _w, _h) in enumerate(signature_pictures(doc)):
+        term = f"{SIG_PREFIX}{k + 1}"
+        if term not in wanted:
+            continue
+        col = color_of(term) if color_of else "#000000"
+        rgb = tuple(int(c * 255) for c in hex_rgb(col))
+        part._blob = _png_solid(16, 16, rgb)
+        n += 1
+    return n

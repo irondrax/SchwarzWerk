@@ -18,6 +18,7 @@ CATEGORIES = {
     "URL": "Web-Adresse",
     "ORG": "Organisation",
     "SONSTIGES": "Sonstiges",
+    "UNTERSCHRIFT": "Unterschrift",
     "MANUELL": "Manuell",
 }
 
@@ -42,6 +43,7 @@ GROUPS: dict[str, list[str]] = {
     "Adresse": ["ADRESSE", "ORT"],
     "Organisation": ["ORG"],
     "Sonstiges": ["TELEFON", "EMAIL", "IBAN", "DATUM", "STEUER", "URL", "SONSTIGES"],
+    "Unterschrift": ["UNTERSCHRIFT"],
 }
 
 

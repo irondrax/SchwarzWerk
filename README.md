@@ -27,6 +27,13 @@ Der Ablauf ist in drei Schritte gegliedert – oben im Fenster sichtbar: **1 Öf
 3. **Speichern (Strg+S):** Kopie `…_geschwaerzt.pdf/.docx`, danach „Datei öffnen“ oder „Ordner öffnen“.
    Das Original wird nie verändert. Beim Schließen mit ungespeicherter Arbeit fragt das Programm nach.
 
+**Unterschriften:** Handschriftliche Unterschriften (auf Scans) und eingefügte Unterschriftsbilder (PDF, Word)
+werden als Vorschlag in der Kategorie „Unterschrift“ gelistet. Bitte prüfen: Die Erkennung ist eine Schätzung
+und kann Stempel oder Striche einschließen bzw. Unterschriften übersehen. Einzelne Vorschläge lassen sich abwählen.
+
+**Startseite (Strg+H):** Führt zurück zur Startseite. Ist ein Dokument offen, fragt das Programm vorher nach –
+die Bearbeitung endet dann.
+
 **Schwärzungsfarben:** Jede Kategorie hat eine eigene Farbe (Name rot, Adresse blau, Organisation violett,
 Sonstiges grün). Rechtsklick auf einen Begriff → „Schwärzungsfarbe …“ setzt eine eigene Farbe für diesen Begriff;
 Rechtsklick auf eine Kategorie ändert die Farbe der ganzen Gruppe. Standardfarben stellen die Einstellungen wieder her.

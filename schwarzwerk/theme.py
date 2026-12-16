@@ -6,7 +6,7 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPalette, QPixm
 from PySide6.QtWidgets import QApplication
 
 ACCENT = "#2f6fde"
-GROUP_COLORS = {"Name": "#e8590c", "Adresse": "#1c7ed6", "Organisation": "#7950f2",
+GROUP_COLORS = {"Unterschrift": "#343a40", "Name": "#e8590c", "Adresse": "#1c7ed6", "Organisation": "#7950f2",
                 "Sonstiges": "#2f9e44", None: "#868e96"}
 
 LIGHT = dict(bg="#f3f4f6", surface="#ffffff", surface2="#f8f9fa", border="#dde1e6", text="#1f2328",
@@ -22,9 +22,10 @@ REDACT_DEFAULT = {
     "Organisation": "#6741d9",
     "Sonstiges": "#2b8a3e",
     "Eigene Begriffe": "#495057",
+    "Unterschrift": "#000000",
     "Bereich": "#000000",
 }
-REDACT_ORDER = ["Name", "Adresse", "Organisation", "Sonstiges", "Eigene Begriffe", "Bereich"]
+REDACT_ORDER = ["Name", "Adresse", "Organisation", "Sonstiges", "Unterschrift", "Eigene Begriffe", "Bereich"]
 
 
 def redact_color(term: str, group: str, term_colors: dict, cat_colors: dict) -> str:
@@ -278,6 +279,17 @@ def make_icon(name: str, size: int = 20, color: str | None = None) -> QIcon:
         p.drawPath(path)
         line((10, 11), (10, 16))
         line((14, 11), (14, 16))
+    elif name == "home":
+        path = QPainterPath(QPointF(4 * s, 11 * s))
+        path.lineTo(12 * s, 4 * s)
+        path.lineTo(20 * s, 11 * s)
+        p.drawPath(path)
+        path = QPainterPath(QPointF(6.5 * s, 10 * s))
+        path.lineTo(6.5 * s, 20 * s)
+        path.lineTo(17.5 * s, 20 * s)
+        path.lineTo(17.5 * s, 10 * s)
+        p.drawPath(path)
+        line((10, 20), (10, 15), (14, 15), (14, 20))
     elif name == "file":
         path = QPainterPath(QPointF(6 * s, 3 * s))
         path.lineTo(14 * s, 3 * s)

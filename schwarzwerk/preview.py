@@ -10,6 +10,7 @@ from . import theme
 from .pdf import open_doc
 
 DPI = 110
+MAX_DPI = 300
 SCALE = DPI / 72.0
 GAP = 24
 KIND_BOX, KIND_AREA = 1, 2
@@ -49,8 +50,15 @@ class PageView(QGraphicsView):
         self._rubber: QGraphicsRectItem | None = None
         self._edit: tuple | None = None  # (index, "move"/"resize", start_scene_pos, start_rect)
         self._zoom = 1.0
+        self._path: str | None = None
+        self._items: list = []
+        self._rendered: list[float] = []
+        self._sharp_timer = QTimer(self)
+        self._sharp_timer.setSingleShot(True)
+        self._sharp_timer.timeout.connect(self._refresh_sharp)
         self._page = -1
         self.verticalScrollBar().valueChanged.connect(self._emit_page)
+        self.verticalScrollBar().valueChanged.connect(self._schedule_sharp)
         self.apply_theme()
 
     def apply_theme(self):
@@ -63,27 +71,63 @@ class PageView(QGraphicsView):
         self._box_items, self._area_items, self._geom_key = [], [], ()
         self._page = -1
 
+    def _render(self, path: str, pno: int, dpi: float) -> QPixmap:
+        with open_doc(path) as doc:
+            pix = doc[pno].get_pixmap(dpi=dpi, alpha=False)
+        img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
+        return QPixmap.fromImage(img)
+
+    def target_dpi(self) -> float:
+        """Renderauflösung, die dem Zoom und dem Bildschirm entspricht: Schrift bleibt beim Zoomen scharf."""
+        dpr = self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0
+        return max(DPI, min(MAX_DPI, DPI * self._zoom * dpr))
+
     def load(self, path: str) -> int:
         self.clear_document()
+        self._path = path
+        self._items, self._rendered = [], []
         y = 0.0
         with open_doc(path) as doc:
-            for page in doc:
-                pix = page.get_pixmap(dpi=DPI, alpha=False)
-                img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
-                pm = QPixmap.fromImage(img)
-                self.page_pixmaps.append(pm)
-                shadow = self.scene().addRect(QRectF(2, y + 3, pix.width, pix.height),
-                                              QPen(Qt.NoPen), QBrush(QColor(0, 0, 0, 45)))
-                shadow.setZValue(-1)
-                item = self.scene().addPixmap(pm)
-                item.setPos(0, y)
-                self.offsets.append(y)
-                y += pix.height + GAP
+            sizes = [(p.rect.width, p.rect.height) for p in doc]
+        # Vorschau-Miniaturen und Grundansicht bei Schreibe-Auflösung; danach wird der sichtbare Bereich scharf nachgerendert
+        for i, (w, h) in enumerate(sizes):
+            pm = self._render(path, i, DPI)
+            self.page_pixmaps.append(pm)
+            shadow = self.scene().addRect(QRectF(2, y + 3, pm.width(), pm.height()),
+                                          QPen(Qt.NoPen), QBrush(QColor(0, 0, 0, 45)))
+            shadow.setZValue(-1)
+            item = self.scene().addPixmap(pm)
+            item.setPos(0, y)
+            self._items.append(item)
+            self._rendered.append(DPI)
+            self.offsets.append(y)
+            y += pm.height() + GAP
         self.setSceneRect(self.scene().itemsBoundingRect().adjusted(-GAP, -GAP, GAP, GAP))
         self.fit_width()
         QTimer.singleShot(0, self.fit_width)
         QTimer.singleShot(0, self._emit_page)
+        QTimer.singleShot(0, self._schedule_sharp)
         return len(self.offsets)
+
+    def _schedule_sharp(self, *_):
+        """Nach kurzer Pause (Zoomen/Scrollen beendet) die sichtbaren Seiten in passender Auflösung rendern."""
+        self._sharp_timer.start(120)
+
+    def _refresh_sharp(self):
+        if not self._items or not self._path:
+            return
+        target = round(self.target_dpi())
+        top = self.mapToScene(self.viewport().rect().topLeft()).y() - GAP
+        bottom = self.mapToScene(self.viewport().rect().bottomLeft()).y() + GAP
+        for i, item in enumerate(self._items):
+            top_i = self.offsets[i]
+            h = item.pixmap().height() * DPI / self._rendered[i]
+            if top_i + h < top or top_i > bottom or abs(self._rendered[i] - target) < 2:
+                continue
+            pm = self._render(self._path, i, target)
+            item.setPixmap(pm)
+            item.setScale(DPI / target)
+            self._rendered[i] = target
 
     # ---------- Overlays ----------
     def _scene_rect(self, page: int, r: fitz.Rect) -> QRectF:
@@ -190,6 +234,7 @@ class PageView(QGraphicsView):
         self.resetTransform()
         self.scale(f, f)
         self._zoom = f
+        self._schedule_sharp()
         self.zoomChanged.emit(round(f * 100 * SCALE * 72 / 96))  # % relativ zu 100 % Bildschirmgröße
 
     def zoom_percent_to_factor(self, pct: int) -> float:

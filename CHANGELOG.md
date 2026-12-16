@@ -1,5 +1,14 @@
 # Änderungen
 
+## 0.7.0
+- Updater: Fortschrittsfenster mit Phasen (Herunterladen mit MB-Anzeige, Prüfsumme, Entpacken, Installieren).
+  Die Installation läuft in einem sichtbaren Konsolenfenster mit Dateifortschritt und wird abbrechbar bis zum Start.
+- Neue Kategorie „Unterschrift“: handschriftliche Unterschriften auf Scans, eingefügte Unterschriftsbilder in PDF
+  und Word werden als Vorschlag gelistet (standardmäßig aktiv, einzeln abwählbar).
+- „Startseite“-Schaltfläche (Strg+H): fragt vor dem Zurückkehren, speichert oder verwirft die Bearbeitung.
+- Drag & Drop funktioniert im gesamten Fenster; beim Ziehen erscheint ein Hinweis „Dokument hier ablegen“.
+- Scharfe Ansicht: Seiten werden in der Auflösung des Zooms gerendert (bis 300 dpi).
+
 ## 0.6.3
 - „Zuletzt geöffnet“: einzelne Einträge entfernen (Entf-Taste oder Rechtsklick) oder die ganze Liste leeren.
 - Neue, klar gezeichnete Symbole für Rückgängig, Wiederholen, Einstellungen, Hilfe, Updates und Zoom.

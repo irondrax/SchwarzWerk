@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import tempfile
 from dataclasses import dataclass
+from dataclasses import field
 from pathlib import Path
 
 from . import docx_redact, pdf
@@ -67,6 +68,13 @@ class Document:
     def is_pdf_like(self) -> bool:
         return handler(self.path) is pdf
 
+    sig_terms: list = field(default_factory=list)  # Unterschrifts-Kandidaten bei Word-Dateien
+
+    def signature_terms(self) -> list[str]:
+        if self.analysis is not None:
+            return self.analysis.signature_terms()
+        return list(self.sig_terms)
+
     def boxes(self, terms: list[str]):
         return self.analysis.find_boxes(terms) if self.analysis else []
 
@@ -84,7 +92,9 @@ def load(path: str, force_ocr: bool = False, progress=None) -> Document:
     text = docx_redact.extract_text(path)
     view = docx_to_pdf(path)
     an = pdf.analyze(view) if view else None
-    return Document(path, text, view, an)
+    import docx as _docx
+    sig = docx_redact.signature_terms(_docx.Document(path))
+    return Document(path, text, view, an, sig_terms=sig)
 
 
 def extract_text(path: str, force_ocr: bool = False) -> str:

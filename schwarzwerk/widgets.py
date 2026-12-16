@@ -21,6 +21,7 @@ GROUP_HINT = {
     "Adresse": "Straße, Hausnummer, PLZ und Ort",
     "Organisation": "Firmen, Kliniken, Schulen, Behörden …",
     "Sonstiges": "Telefon, E-Mail, IBAN, Datum, Ausweis-/Steuernummern, Webadressen",
+    "Unterschrift": "Erkannte handschriftliche Unterschriften – Vorschlag, bitte prüfen",
 }
 
 
