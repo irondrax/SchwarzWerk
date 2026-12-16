@@ -30,6 +30,33 @@ FILTER = ("Dokumente (*.pdf *.docx *.png *.jpg *.jpeg *.tif *.tiff *.bmp);;PDF (
 MAX_RECENT = 8
 
 
+def yes_no(parent, title: str, text: str, yes: str = "Ja", no: str = "Nein") -> bool:
+    """Rückfrage mit deutschen Schaltflächen (Qt-Standardtexte sind englisch). Schließen = Nein."""
+    box = QMessageBox(parent)
+    box.setWindowTitle(title)
+    box.setText(text)
+    box.setIcon(QMessageBox.Question)
+    yes_btn = box.addButton(yes, QMessageBox.YesRole)
+    box.addButton(no, QMessageBox.NoRole)
+    box.setDefaultButton(box.buttons()[-1])
+    box.exec()
+    return box.clickedButton() is yes_btn
+
+
+def save_discard_cancel(parent, title: str, text: str) -> str:
+    """'save' | 'discard' | 'cancel' mit deutschen Schaltflächen."""
+    box = QMessageBox(parent)
+    box.setWindowTitle(title)
+    box.setText(text)
+    box.setIcon(QMessageBox.Question)
+    btns = {box.addButton("Speichern", QMessageBox.AcceptRole): "save",
+            box.addButton("Verwerfen", QMessageBox.DestructiveRole): "discard",
+            box.addButton("Abbrechen", QMessageBox.RejectRole): "cancel"}
+    box.setDefaultButton(next(b for b, k in btns.items() if k == "save"))
+    box.exec()
+    return btns.get(box.clickedButton(), "cancel")
+
+
 class Analyzer(QThread):
     done = Signal(object, list)
     progress = Signal(int, int)
@@ -444,10 +471,10 @@ class MainWindow(QMainWindow):
 
     # ================================================================ Updates
     def check_updates(self):
-        if QMessageBox.question(
+        if not yes_no(
                 self, "Nach Updates suchen",
                 "SchwarzWerk fragt jetzt bei GitHub (github.com) nach einer neuen Version.\n"
-                "Dabei werden KEINE Dokumente oder Inhalte übertragen.\n\nFortfahren?") != QMessageBox.Yes:
+                "Dabei werden KEINE Dokumente oder Inhalte übertragen.\n\nFortfahren?"):
             return
         self.upd_btn.setEnabled(False)
         self.status.showMessage("Suche nach Updates …")
@@ -474,10 +501,10 @@ class MainWindow(QMainWindow):
             return
         if not self._confirm_discard():
             return
-        if QMessageBox.question(self, "Update verfügbar",
-                                f"Version {info.version} ist verfügbar (installiert: {__version__}).\n\n"
-                                f"{info.notes[:800]}\n\nJetzt herunterladen und installieren? "
-                                "SchwarzWerk wird dazu neu gestartet.") != QMessageBox.Yes:
+        if not yes_no(self, "Update verfügbar",
+                      f"Version {info.version} ist verfügbar (installiert: {__version__}).\n\n"
+                      f"{info.notes[:800]}\n\nJetzt herunterladen und installieren? "
+                      "SchwarzWerk wird dazu neu gestartet."):
             return
         self.upd_btn.setEnabled(False)
         self.status.showMessage("Update wird installiert …")
@@ -500,8 +527,7 @@ class MainWindow(QMainWindow):
         self._force_close = True
         self._udlg.finish("Hotfix übernommen.")
         self._udlg.hide()
-        if QMessageBox.question(self, "Update fertig",
-                                "Der Hotfix ist übernommen. Jetzt neu starten, damit er wirkt?") == QMessageBox.Yes:
+        if yes_no(self, "Update fertig", "Der Hotfix ist übernommen. Jetzt neu starten, damit er wirkt?"):
             import subprocess
             if updater.is_frozen():
                 subprocess.Popen([sys.executable, *sys.argv[1:]])
@@ -610,10 +636,9 @@ class MainWindow(QMainWindow):
         if self.dirty:
             if not self._confirm_discard():
                 return
-        elif QMessageBox.question(self, "Zur Startseite",
-                                  f"Die Bearbeitung von „{Path(self.path).name}“ wird beendet.\n\n"
-                                  "Wirklich zur Startseite zurückkehren?",
-                                  QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+        elif not yes_no(self, "Zur Startseite",
+                        f"Die Bearbeitung von „{Path(self.path).name}“ wird beendet.\n\n"
+                        "Wirklich zur Startseite zurückkehren?"):
             return
         self._stop_worker()
         self._reset_document()
@@ -644,13 +669,12 @@ class MainWindow(QMainWindow):
     def _confirm_discard(self) -> bool:
         if not self.doc or not self.dirty:
             return True
-        r = QMessageBox.question(self, "Nicht gespeichert",
-                                 f"Die Schwärzung von „{Path(self.path).name}“ wurde noch nicht gespeichert.\n\n"
-                                 "Jetzt speichern?",
-                                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
-        if r == QMessageBox.Save:
+        r = save_discard_cancel(self, "Nicht gespeichert",
+                                f"Die Schwärzung von „{Path(self.path).name}“ wurde noch nicht gespeichert.\n\n"
+                                "Jetzt speichern?")
+        if r == "save":
             return self.save(wait=True)
-        return r == QMessageBox.Discard
+        return r == "discard"
 
     def closeEvent(self, e):
         if not self._force_close and not self._confirm_discard():
@@ -682,8 +706,8 @@ class MainWindow(QMainWindow):
         self._refresh_recent()
 
     def _clear_recent(self):
-        if QMessageBox.question(self, "Liste leeren", "Die Liste „Zuletzt geöffnet“ wirklich leeren?\n"
-                                "Die Dateien selbst bleiben unverändert.") == QMessageBox.Yes:
+        if yes_no(self, "Liste leeren", "Die Liste „Zuletzt geöffnet“ wirklich leeren?\n"
+                  "Die Dateien selbst bleiben unverändert."):
             self.settings.setValue("recent", [])
             self._refresh_recent()
 
@@ -1139,8 +1163,8 @@ class MainWindow(QMainWindow):
             return False
         active = self.active_terms()
         if not active and not self.areas:
-            if QMessageBox.question(self, "Nichts ausgewählt", "Es ist nichts zum Schwärzen ausgewählt. "
-                                    "Trotzdem speichern?") != QMessageBox.Yes:
+            if not yes_no(self, "Nichts ausgewählt", "Es ist nichts zum Schwärzen ausgewählt. "
+                          "Trotzdem speichern?"):
                 return False
         src = Path(self.path)
         suffix = engine.output_suffix(self.path)

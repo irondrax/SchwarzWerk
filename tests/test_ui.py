@@ -125,7 +125,6 @@ def test_repeated_toggle_does_not_crash(win):
 
 
 def test_recent_list_remove_and_clear(app, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
     from schwarzwerk.app import MainWindow
     files = []
     for n in ("a.pdf", "b.pdf", "c.pdf"):
@@ -139,7 +138,8 @@ def test_recent_list_remove_and_clear(app, tmp_path, monkeypatch):
     w._remove_recent(files[1])
     assert w.settings.value("recent", [], type=list) == [files[0], files[2]]
     assert w.welcome.recent.count() == 2
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    from schwarzwerk import app as appmod
+    monkeypatch.setattr(appmod, "yes_no", lambda *a, **k: True)
     w._clear_recent()
     assert w.settings.value("recent", [], type=list) == []
     assert w.welcome.recent.count() == 0
@@ -174,11 +174,22 @@ def test_drop_on_child_widget_opens_document(app, tmp_path):
 
 def test_go_home_asks_and_resets(win, monkeypatch):
     """Startseite: bei offenem Dokument wird gefragt; 'Nein' behält das Dokument, 'Ja' beendet die Bearbeitung."""
-    from PySide6.QtWidgets import QMessageBox
-    answers = iter([QMessageBox.Cancel, QMessageBox.Discard])  # ungespeichert: Speichern/Verwerfen/Abbrechen
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: next(answers))
+    from schwarzwerk import app as appmod
+    answers = iter(["cancel", "discard"])  # ungespeichert: Speichern/Verwerfen/Abbrechen
+    monkeypatch.setattr(appmod, "save_discard_cancel", lambda *a, **k: next(answers))
     win.go_home()
     assert win.path is not None
     win.go_home()
     assert win.path is None and win.doc is None
     assert win.pages.currentWidget() is win.welcome
+
+
+def test_logo_symbol_is_used_for_icon():
+    from schwarzwerk import theme
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    pm = theme.logo_symbol_pixmap(64)
+    assert pm is not None and not pm.isNull()
+    img = pm.toImage()
+    assert any(img.pixelColor(x, y).alpha() > 200 and img.pixelColor(x, y).red() > 150
+               for x in range(img.width()) for y in range(img.height()))  # rote Kante vorhanden

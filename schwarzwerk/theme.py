@@ -147,8 +147,39 @@ def apply(app: QApplication, mode: str = "system") -> None:
     app.setStyleSheet(_qss(c).replace(":/sw/check.svg", _register_check_icon()))
 
 
+# Symbolbereich im Logo (Pixel des Originalbilds 330x240), ohne Schriftzug
+LOGO_SYMBOL_BOX = (100, 14, 144, 142)
+
+
+def _logo_file():
+    import sys
+    from pathlib import Path
+    for base in (Path(getattr(sys, "_MEIPASS", "")) / "schwarzwerk" / "assets",
+                 Path(__file__).resolve().parent / "assets"):
+        if (base / "logo.png").is_file():
+            return base / "logo.png"
+    return None
+
+
+def logo_symbol_pixmap(size: int) -> QPixmap | None:
+    """Symbol aus dem Logo-Bild (wie vorgegeben). None, wenn das Bild fehlt."""
+    from PySide6.QtGui import QImage
+    f = _logo_file()
+    if f is None:
+        return None
+    img = QImage(str(f))
+    if img.isNull():
+        return None
+    x, y, w, h = LOGO_SYMBOL_BOX
+    img = img.copy(x, y, w, h)  # Symbol wie im Logo (Hintergrund bleibt erhalten)
+    return QPixmap.fromImage(img).scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+
+
 def app_icon_pixmap(size: int = 256) -> QPixmap:
-    """App-Icon: Dokument mit Schwärzungsbalken (selbst gezeichnet, keine externen Dateien)."""
+    """App-Icon: Symbol aus dem Logo; ohne Bilddatei das selbst gezeichnete Symbol."""
+    logo = logo_symbol_pixmap(size)
+    if logo is not None:
+        return logo
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
