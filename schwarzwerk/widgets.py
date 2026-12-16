@@ -81,7 +81,7 @@ class Wordmark(QWidget):
         red.addText(x + fm.horizontalAdvance("Schwarz"), y, font, "Werk")
         if theme.is_dark():  # helle Kontur um „Schwarz“ und „Werk“ -> lesbar auf dunklem Grund
             halo = QColor(255, 255, 255, 235)
-            p.setPen(QPen(halo, max(1.6, self.px * 0.09), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setPen(QPen(halo, max(1.0, self.px * 0.05), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             p.setBrush(Qt.NoBrush)
             p.drawPath(black)
             p.drawPath(red)

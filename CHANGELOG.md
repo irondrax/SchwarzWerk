@@ -9,7 +9,7 @@ Fehler
 
 Design
 - Logo-Symbol sauber ausgeschnitten (Hintergrund außen transparent, weiße Seite bleibt); scharf auf HiDPI.
-- Schriftzug „Schwarz“ schwarz, „Werk“ #E1394F – in beiden Designs; im Dunkelmodus beide mit weißem Rand.
+- Schriftzug „Schwarz“ schwarz, „Werk“ #E1394F – in beiden Designs; im Dunkelmodus beide mit feinem weißem Rand.
 - Akzentfarbe Markenrot #E1394F; Warnhinweise in Bernstein.
 - Kopfleiste aufgeräumt: Symbole für Startseite, Öffnen, Hell/Dunkel-Schnellschalter, Einstellungen, Hilfe, Updates.
 - Umschalter „Geschwärzt | Original“; schlankere Ansichtsleiste; breitere Trefferliste.
