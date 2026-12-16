@@ -155,7 +155,7 @@ def _overlay(tmp_path, files):
     d = tmp_path / "hotfix" / "schwarzwerk"
     d.mkdir(parents=True)
     for name, text in files.items():
-        (d / name).write_text(text)
+        (d / name).write_text(text, encoding="utf-8")
     from schwarzwerk import __version__ as base
     (tmp_path / "hotfix" / "hotfix.json").write_text(json.dumps({"version": "9.9.9", "base": base, "files": {}}))
     return tmp_path / "hotfix", base
