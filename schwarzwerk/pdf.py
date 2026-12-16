@@ -215,9 +215,33 @@ class Analysis:
     cleanup: list[str] = field(default_factory=list)
     signatures: list[tuple[int, fitz.Rect]] = field(default_factory=list)  # Kandidaten: (Seite, Rechteck)
 
+    sizes: list[tuple[float, float]] = field(default_factory=list)
+
     def signature_terms(self) -> list[str]:
         return [f"{SIG_PREFIX}{k + 1}" for k in range(len(self.signatures))]
-    sizes: list[tuple[float, float]] = field(default_factory=list)
+
+    # ---------- Zwischenstand (Weitermachen ohne erneute Texterkennung) ----------
+    def to_dict(self) -> dict:
+        def r(x):
+            return [round(v, 3) for v in (x.x0, x.y0, x.x1, x.y1)]
+        return {
+            "pages": [{"text": p.text, "ocr": p.ocr, "blank": p.blank,
+                       "words": [[*r(w.rect), w.text, w.key, list(w.line), w.cont, w.is_cont] for w in p.words]}
+                      for p in self.pages],
+            "sizes": [list(s) for s in self.sizes],
+            "signatures": [[pno, *r(rect)] for pno, rect in self.signatures],
+        }
+
+    @classmethod
+    def from_dict(cls, path: str, data: dict) -> "Analysis":
+        an = cls(path)
+        for p in data.get("pages", []):
+            words = [Word(fitz.Rect(w[0], w[1], w[2], w[3]), w[4], w[5], tuple(w[6]), w[7], w[8])
+                     for w in p.get("words", [])]
+            an.pages.append(PageInfo(words, p.get("text", ""), bool(p.get("ocr")), bool(p.get("blank"))))
+        an.sizes = [tuple(s) for s in data.get("sizes", [])]
+        an.signatures = [(int(s[0]), fitz.Rect(s[1], s[2], s[3], s[4])) for s in data.get("signatures", [])]
+        return an
 
     @property
     def text(self) -> str:

@@ -1,5 +1,16 @@
 # Änderungen
 
+## 0.8.3 (Hotfix)
+- **Bearbeitungsstand speichern und später weitermachen**
+  - „Stand merken“ (Strg+M): automatisch je Dokument. Beim nächsten Öffnen fragt SchwarzWerk „Weitermachen?“.
+  - „Stand speichern unter …“ (Strg+Umschalt+S): als Projektdatei `.swproj`; Öffnen per Dialog oder Ablegen.
+  - Gespeichert werden Treffer, Haken, Kategorie-Filter, Bereiche, Farben und die zuletzt sichtbare Seite – bei
+    PDFs/Scans auch das Ergebnis der Texterkennung, damit sie nicht erneut laufen muss.
+  - Wurde das Original seither verändert, werden Auswahl und Farben übernommen, Bereiche nicht.
+  - Rückfrage bei ungespeicherter Arbeit: „Geschwärzt speichern / Stand merken / Verwerfen / Abbrechen“.
+  - Startseite markiert Dokumente mit gemerktem Stand; Rechtsklick „Gemerkten Stand löschen“.
+  - Hinweis: Ein Stand enthält die gefundenen Daten unverschlüsselt.
+
 ## 0.8.2 (Hotfix)
 Fehler
 - **Absturz nach dem Hotfix 0.8.1** („No module named 'schwarzwerk.app'“) behoben: Hotfixes enthalten jetzt alle

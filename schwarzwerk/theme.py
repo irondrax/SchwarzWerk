@@ -376,6 +376,14 @@ def make_icon(name: str, size: int = 20, color: str | None = None) -> QIcon:
         path.lineTo(18.5 * s, 18 * s)
         path.closeSubpath()
         p.drawPath(path)
+    elif name == "bookmark":
+        path = QPainterPath(QPointF(6.5 * s, 3.5 * s))
+        path.lineTo(17.5 * s, 3.5 * s)
+        path.lineTo(17.5 * s, 20.5 * s)
+        path.lineTo(12 * s, 16 * s)
+        path.lineTo(6.5 * s, 20.5 * s)
+        path.closeSubpath()
+        p.drawPath(path)
     elif name == "next":
         line((9, 5), (16, 12), (9, 19))
     elif name == "prev":

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QSplitter, QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
-from . import __version__, detect, engine, pdf, theme, updater
+from . import __version__, detect, engine, pdf, session, theme, updater
 from .offline import block_network
 from .preview import PageView
 from .widgets import (
@@ -25,8 +25,9 @@ from .widgets import (
     shortcuts_html,
 )
 
-FILTER = ("Dokumente (*.pdf *.docx *.png *.jpg *.jpeg *.tif *.tiff *.bmp);;PDF (*.pdf);;Word (*.docx);;"
-          "Scans/Bilder (*.png *.jpg *.jpeg *.tif *.tiff *.bmp)")
+FILTER = ("Dokumente und Projekte (*.pdf *.docx *.png *.jpg *.jpeg *.tif *.tiff *.bmp *.swproj);;PDF (*.pdf);;"
+          "Word (*.docx);;Scans/Bilder (*.png *.jpg *.jpeg *.tif *.tiff *.bmp);;"
+          "Gespeicherter Bearbeitungsstand (*.swproj)")
 MAX_RECENT = 8
 
 
@@ -48,12 +49,13 @@ def yes_no(parent, title: str, text: str, yes: str = "Ja", no: str = "Nein") -> 
 
 
 def save_discard_cancel(parent, title: str, text: str) -> str:
-    """'save' | 'discard' | 'cancel' mit deutschen Schaltflächen."""
+    """'save' | 'remember' | 'discard' | 'cancel' mit deutschen Schaltflächen."""
     box = QMessageBox(parent)
     box.setWindowTitle(title)
     box.setText(text)
     box.setIcon(QMessageBox.Question)
-    btns = {box.addButton("Speichern", QMessageBox.AcceptRole): "save",
+    btns = {box.addButton("Geschwärzt speichern", QMessageBox.AcceptRole): "save",
+            box.addButton("Stand merken", QMessageBox.ActionRole): "remember",
             box.addButton("Verwerfen", QMessageBox.DestructiveRole): "discard",
             box.addButton("Abbrechen", QMessageBox.RejectRole): "cancel"}
     box.setDefaultButton(next(b for b, k in btns.items() if k == "save"))
@@ -67,9 +69,10 @@ class Analyzer(QThread):
     failed = Signal(str)
     cancelled = Signal()
 
-    def __init__(self, path: str, use_ner: bool, force_ocr: bool):
+    def __init__(self, path: str, use_ner: bool, force_ocr: bool, cached: dict | None = None):
         super().__init__()
         self.path, self.use_ner, self.force_ocr = path, use_ner, force_ocr
+        self.cached = cached  # gespeichertes Analyse-Ergebnis -> keine erneute Texterkennung
         self.stop = False
 
     def _progress(self, i, n):
@@ -78,10 +81,11 @@ class Analyzer(QThread):
 
     def run(self):
         try:
-            doc = engine.load(self.path, self.force_ocr, self._progress)
+            doc = engine.load(self.path, self.force_ocr, self._progress, cached=self.cached)
             if self.stop:
                 raise pdf.AnalysisCancelled()
-            self.done.emit(doc, detect.detect(doc.text, self.use_ner))
+            # beim Weitermachen kommen die Treffer aus dem gespeicherten Stand
+            self.done.emit(doc, [] if self.cached else detect.detect(doc.text, self.use_ner))
         except pdf.AnalysisCancelled:
             self.cancelled.emit()
         except Exception as e:  # noqa: BLE001
@@ -249,6 +253,10 @@ class MainWindow(QMainWindow):
         self.undo_stack: list[dict] = []
         self.redo_stack: list[dict] = []
         self.dirty = False
+        self.remembered = False          # aktueller Stand ist gemerkt -> keine Rückfrage beim Schließen
+        self._resume: dict | None = None  # gespeicherter Stand, der nach der Analyse angewendet wird
+        self._resume_exact = False        # Dokument unverändert -> auch Analyse/Bereiche übernehmen
+        self._resume_areas = True
         self.worker: Analyzer | None = None
         self._old_workers: list[Analyzer] = []
         self._ctx_cache: tuple = (None, {})
@@ -264,6 +272,7 @@ class MainWindow(QMainWindow):
         self.welcome.recentChosen.connect(self.load)
         self.welcome.recentRemove.connect(self._remove_recent)
         self.welcome.recentClear.connect(self._clear_recent)
+        self.welcome.sessionRemove.connect(self._delete_session)
         self.pages = QStackedWidget()
         self.pages.addWidget(self.welcome)
         self.pages.addWidget(self.workspace)
@@ -303,6 +312,15 @@ class MainWindow(QMainWindow):
                              self.go_home, icon="home")
         self.home_btn.setEnabled(False)
         self.open_btn = tool("Öffnen", "Dokument öffnen (Strg+O)", self.open_dialog, icon="open")
+        self.state_btn = tool("Bearbeitungsstand", "Bearbeitungsstand merken oder als Datei speichern, um später "
+                              "weiterzumachen (enthält die gefundenen Daten unverschlüsselt)", icon="bookmark")
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self.state_btn)
+        m.addAction("Stand merken\tStrg+M", self.remember_state)
+        m.addAction("Stand speichern unter …\tStrg+Umschalt+S", self.save_state_as)
+        self.state_btn.setMenu(m)
+        self.state_btn.setPopupMode(QToolButton.InstantPopup)
+        self.state_btn.setEnabled(False)
         self.theme_btn = tool("Hell/Dunkel", "Zwischen hellem und dunklem Design wechseln", self.toggle_theme,
                               icon="moon")
         self.settings_btn = tool("Einstellungen", "Einstellungen", self.open_settings, icon="gear")
@@ -321,7 +339,7 @@ class MainWindow(QMainWindow):
         h.addWidget(self.file_label)
         h.addSpacing(12)
         h.addWidget(self.home_btn)
-        for w in (self.open_btn, self.theme_btn, self.settings_btn, self.help_btn, self.upd_btn):
+        for w in (self.open_btn, self.state_btn, self.theme_btn, self.settings_btn, self.help_btn, self.upd_btn):
             h.addWidget(w)
         h.addSpacing(8)
         h.addWidget(self.save_btn)
@@ -508,6 +526,8 @@ class MainWindow(QMainWindow):
         act("Ctrl+O", self.open_dialog)
         act("Ctrl+S", self.save)
         act("Ctrl+H", self.go_home)
+        act("Ctrl+M", lambda: self.doc and self.remember_state())
+        act("Ctrl+Shift+S", self.save_state_as)
         act("Ctrl+Z", self.undo)
         act("Ctrl+Y", self.redo)
         act("Ctrl+Shift+Z", self.redo)
@@ -689,6 +709,7 @@ class MainWindow(QMainWindow):
         self.redo_stack.clear()
         fn()
         self.dirty = True
+        self.remembered = False
         if recompute:
             self._recompute_boxes()
         self.refresh()
@@ -700,6 +721,7 @@ class MainWindow(QMainWindow):
             self.redo_stack.append(self._snapshot())
             self._restore(self.undo_stack.pop())
             self.dirty = True
+            self.remembered = False
             self.status.showMessage("Rückgängig gemacht", 2500)
 
     def redo(self):
@@ -707,12 +729,14 @@ class MainWindow(QMainWindow):
             self.undo_stack.append(self._snapshot())
             self._restore(self.redo_stack.pop())
             self.dirty = True
+            self.remembered = False
             self.status.showMessage("Wiederholt", 2500)
 
     def _update_actions(self):
         has = self.doc is not None
         busy = bool(self.worker and self.worker.isRunning()) or bool(self.saver and self.saver.isRunning())
         self.save_btn.setEnabled(has and not busy)
+        self.state_btn.setEnabled(has and not busy)
         self.undo_btn.setEnabled(bool(self.undo_stack))
         self.redo_btn.setEnabled(bool(self.redo_stack))
         self.steps.set_step(self._step)
@@ -734,6 +758,8 @@ class MainWindow(QMainWindow):
         self.status.showMessage("Bereit – alle Daten bleiben auf diesem PC.")
 
     def _reset_document(self):
+        self._resume = None
+        self.remembered = False
         self._discard_doc()
         if self.path:
             pdf.forget_password(self.path)
@@ -757,14 +783,52 @@ class MainWindow(QMainWindow):
         self._refresh_recent()
         self._update_actions()
 
+    # ================================================================ Bearbeitungsstand
+    def remember_state(self) -> bool:
+        """Stand automatisch je Dokument merken (Strg+M)."""
+        if not self.doc or not self.path:
+            return False
+        try:
+            session.save_file(session.auto_path(self.path), session.build(self))
+        except OSError as e:
+            QMessageBox.warning(self, "Stand konnte nicht gemerkt werden", str(e))
+            return False
+        self.remembered = True
+        self._refresh_recent()
+        self.status.showMessage(f"Stand gemerkt – beim nächsten Öffnen von „{Path(self.path).name}“ können Sie "
+                                "weitermachen.", 8000)
+        return True
+
+    def save_state_as(self):
+        """Stand als Projektdatei speichern (Strg+Umschalt+S)."""
+        if not self.doc or not self.path:
+            return
+        default = str(Path(self.path).with_suffix(session.PROJECT_EXT))
+        dst, _ = QFileDialog.getSaveFileName(self, "Stand speichern unter … (enthält die gefundenen Daten "
+                                             "unverschlüsselt)", default, "Bearbeitungsstand (*.swproj)")
+        if not dst:
+            return
+        if not dst.lower().endswith(session.PROJECT_EXT):
+            dst += session.PROJECT_EXT
+        try:
+            session.save_file(dst, session.build(self))
+        except OSError as e:
+            QMessageBox.warning(self, "Stand konnte nicht gespeichert werden", str(e))
+            return
+        self.remembered = True
+        self.status.showMessage(f"Stand gespeichert: {dst} – Hinweis: enthält die gefundenen Daten unverschlüsselt.",
+                                10000)
+
     def _confirm_discard(self) -> bool:
-        if not self.doc or not self.dirty:
+        if not self.doc or not self.dirty or self.remembered:
             return True
         r = save_discard_cancel(self, "Nicht gespeichert",
                                 f"Die Schwärzung von „{Path(self.path).name}“ wurde noch nicht gespeichert.\n\n"
-                                "Jetzt speichern?")
+                                "Geschwärzt speichern, oder den Stand merken und später weitermachen?")
         if r == "save":
             return self.save(wait=True)
+        if r == "remember":
+            return self.remember_state()
         return r == "discard"
 
     def closeEvent(self, e):
@@ -805,7 +869,18 @@ class MainWindow(QMainWindow):
 
     def _refresh_recent(self):
         rec = self.settings.value("recent", [], type=list) if self.opts["recent"] else []
-        self.welcome.set_recent(rec, self._recent_times())
+        notes = {}
+        for p in rec:
+            data = session.load_auto(p)
+            if data:
+                notes[p] = session.summary(data)
+        self.welcome.set_recent(rec, self._recent_times(), notes)
+
+    def _delete_session(self, path: str):
+        if yes_no(self, "Gemerkten Stand löschen", f"Den gemerkten Bearbeitungsstand für „{Path(path).name}“ "
+                  "löschen?\nDas Dokument selbst bleibt unverändert."):
+            session.delete_auto(path)
+            self._refresh_recent()
 
     def _remove_recent(self, path: str):
         rec = [p for p in self.settings.value("recent", [], type=list) if p != path]
@@ -917,7 +992,28 @@ class MainWindow(QMainWindow):
         if path:
             self.load(path)
 
-    def load(self, path: str):
+    def _open_project(self, proj: str):
+        """Projektdatei (*.swproj): zugehöriges Dokument laden und den Stand anwenden."""
+        try:
+            data = session.load_file(proj)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Projekt kann nicht geöffnet werden", str(e))
+            return
+        doc_path = data["doc"].get("path", "")
+        if not Path(doc_path).exists():
+            QMessageBox.information(self, "Dokument nicht gefunden",
+                                    f"Das Dokument „{data['doc'].get('name', '')}“ liegt nicht mehr unter\n"
+                                    f"{doc_path}\n\nBitte das Dokument auswählen.")
+            doc_path, _ = QFileDialog.getOpenFileName(self, "Dokument zum Projekt suchen", str(Path(proj).parent),
+                                                      FILTER.split(";;")[0])
+            if not doc_path:
+                return
+        self.load(doc_path, resume=data)
+
+    def load(self, path: str, resume: dict | None = None):
+        if path.lower().endswith(session.PROJECT_EXT):
+            self._open_project(path)
+            return
         if not Path(path).exists():
             QMessageBox.warning(self, "Datei nicht gefunden", f"Die Datei existiert nicht mehr:\n{path}")
             return
@@ -930,6 +1026,22 @@ class MainWindow(QMainWindow):
             return
         if h is pdf and not self._ask_password(path):
             return
+        if resume is None:  # automatisch gemerkter Stand für dieses Dokument?
+            auto = session.load_auto(path)
+            if auto and yes_no(self, "Weitermachen?",
+                               f"Für „{Path(path).name}“ gibt es einen gemerkten Bearbeitungsstand\n"
+                               f"({session.summary(auto)}).\n\nWeitermachen, wo Sie aufgehört haben?",
+                               yes="Weitermachen", no="Neu beginnen"):
+                resume = auto
+        exact = True
+        if resume is not None and not session.matches(resume, path):
+            exact = False
+            if not yes_no(self, "Dokument verändert",
+                          f"„{Path(path).name}“ wurde seit dem gespeicherten Stand verändert.\n\n"
+                          "Treffer, Haken und Farben trotzdem übernehmen? Das Dokument wird neu gelesen; "
+                          "selbst gezogene Bereiche werden nicht übernommen, weil ihre Lage nicht mehr passen muss.",
+                          yes="Übernehmen", no="Neu beginnen"):
+                resume = None
         self._stop_worker()
         self._discard_doc()
         if self.path and self.path != path:
@@ -969,6 +1081,7 @@ class MainWindow(QMainWindow):
             self.thumbs.hide()
             self.textview.setHtml("<p style='color:gray'>Word-Dokument wird vorbereitet …</p>")
             self.view_stack.setCurrentWidget(self.textview)
+        self._resume, self._resume_exact, self._resume_areas = resume, exact, exact
         self.reanalyze()
 
     def _stop_worker(self):
@@ -986,7 +1099,8 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             self._stop_worker()
         self.banner.start(f"Analysiere {Path(self.path).name} …")
-        self.worker = Analyzer(self.path, self.opts["ner"] and detect.nlp_available(), self.opts["ocr"])
+        cached = (self._resume or {}).get("analysis") if self._resume_exact else None
+        self.worker = Analyzer(self.path, self.opts["ner"] and detect.nlp_available(), self.opts["ocr"], cached)
         w = self.worker  # Signale veralteter Analysen (anderes Dokument) ignorieren
         w.progress.connect(lambda i, n, w=w: w is self.worker and self.banner.update_progress(
             i, n, f"Seite {i} von {n} gelesen …" if i else "Analyse wird vorbereitet …"))
@@ -1038,10 +1152,21 @@ class MainWindow(QMainWindow):
         self.area_btn.setEnabled(doc.is_pdf_like)
         self.area_btn.setToolTip(self.area_btn.toolTip() if doc.is_pdf_like
                                  else "Bereichs-Schwärzung ist nur bei PDFs und Scans möglich")
-        self._set_findings(findings)
+        resumed = self._resume
+        if resumed:
+            session.apply(self, resumed, include_areas=self._resume_areas)
+            self._resume = None
+        else:
+            self._set_findings(findings)
         self._recompute_boxes()
         self.dirty = True
+        self.remembered = bool(resumed)
         self.refresh()
+        if resumed:
+            page = int(resumed.get("view", {}).get("page", 0))
+            QTimer.singleShot(150, lambda: self.view.scroll_to(page))
+            self.status.showMessage(f"Bearbeitungsstand wiederhergestellt ({session.summary(resumed)}).", 10000)
+            return
         ocr = " · per Texterkennung gelesen" if doc.analysis and doc.analysis.ocr_used and doc.is_pdf_like else ""
         under = self._text_under_signatures(doc)
         under_txt = (f" Text unter einer Unterschrift (Seite {', '.join(map(str, under))}) – bitte prüfen."
@@ -1392,6 +1517,11 @@ class MainWindow(QMainWindow):
         self._update_actions()
         self.settings.setValue("last_save_dir", str(Path(dst).parent))
         self._saved_path = dst
+        if self.path and session.auto_path(self.path).is_file():
+            try:
+                session.save_file(session.auto_path(self.path), session.build(self))
+            except OSError:
+                pass
         extra = self.doc.analysis.cleanup if self.doc and self.doc.analysis and self.doc.is_pdf_like else []
         legend = " ".join(f"<span style='background:{c};'>&nbsp;&nbsp;&nbsp;</span>&nbsp;{html.escape(g)}"
                           for g, c in self._legend)

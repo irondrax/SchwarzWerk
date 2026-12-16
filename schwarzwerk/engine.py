@@ -113,10 +113,14 @@ class Document:
         return docx_redact.redact(self.path, dst, terms, color_of)
 
 
-def load(path: str, force_ocr: bool = False, progress=None) -> Document:
+def load(path: str, force_ocr: bool = False, progress=None, cached: dict | None = None) -> Document:
+    """Dokument lesen. cached = gespeichertes Analyse-Ergebnis (PDF/Scan): dann keine erneute Texterkennung."""
     h = handler(path)
     if h is pdf:
-        an = pdf.analyze(path, force_ocr, progress)
+        if cached:
+            an = pdf.Analysis.from_dict(path, cached)
+        else:
+            an = pdf.analyze(path, force_ocr, progress)
         return Document(path, an.text, path, an)
     text = docx_redact.extract_text(path)
     view = docx_to_pdf(path)

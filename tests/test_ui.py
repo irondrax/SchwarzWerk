@@ -326,3 +326,86 @@ def test_close_waits_for_running_save(win):
     win._force_close = True
     win.close()
     assert not win.saver.isRunning()
+
+
+def _wait_worker(w, app):
+    import time
+    t = time.time()
+    while (w.worker is None or w.worker.isRunning() or w.doc is None) and time.time() - t < 30:
+        app.processEvents()
+    app.processEvents()
+
+
+def _edited(win):
+    win.set_term("030 1234567", False)
+    win.set_group("Adresse", False)
+    win.view.areaAdded.emit(0, fitz.Rect(10, 10, 60, 40))
+    win._mutate(lambda: win.term_colors.__setitem__("10115 Berlin", "#123456"))
+
+
+def test_remember_and_resume_without_new_analysis(win, app, tmp_path, monkeypatch):
+    from schwarzwerk import app as appmod, pdf as pdfmod, session
+    from schwarzwerk.app import MainWindow
+    monkeypatch.setenv("SCHWARZWERK_SESSION_DIR", str(tmp_path / "sitzungen"))
+    _edited(win)
+    assert win.remember_state() and win.remembered
+    assert win._confirm_discard()            # gemerkt -> keine Rückfrage beim Schließen
+    assert session.auto_path(win.path).is_file()
+    monkeypatch.setattr(pdfmod, "analyze", lambda *a, **k: (_ for _ in ()).throw(AssertionError("neu analysiert")))
+    monkeypatch.setattr(appmod, "yes_no", lambda *a, **k: True)   # „Weitermachen“
+    w2 = MainWindow()
+    w2.load(win.path)
+    _wait_worker(w2, app)
+    assert w2.findings == win.findings
+    assert w2.checked["030 1234567"] is False
+    assert w2.groups_on["Adresse"] is False
+    assert len(w2.areas) == 1 and w2.term_colors["10115 Berlin"] == "#123456"
+    assert w2.boxes_all and w2.remembered      # wiederhergestellt = gemerkt, keine Rückfrage nötig
+    w2._force_close = True
+    w2.close()
+
+
+def test_project_file_roundtrip(win, app, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+    from schwarzwerk.app import MainWindow
+    monkeypatch.setenv("SCHWARZWERK_SESSION_DIR", str(tmp_path / "sitzungen"))
+    _edited(win)
+    proj = tmp_path / "bericht.swproj"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (str(proj), "")))
+    win.save_state_as()
+    assert proj.is_file()
+    w2 = MainWindow()
+    w2.load(str(proj))                       # Projektdatei öffnen -> Dokument + Stand
+    _wait_worker(w2, app)
+    assert w2.path == win.path and w2.checked["030 1234567"] is False and len(w2.areas) == 1
+    w2._force_close = True
+    w2.close()
+
+
+def test_changed_document_keeps_choices_but_not_areas(win, app, tmp_path, monkeypatch):
+    from schwarzwerk import app as appmod
+    from schwarzwerk.app import MainWindow
+    monkeypatch.setenv("SCHWARZWERK_SESSION_DIR", str(tmp_path / "sitzungen"))
+    _edited(win)
+    win.remember_state()
+    d = fitz.open()
+    d.new_page().insert_text((50, 72), TEXT + " Neu hinzugefügt.", fontsize=11)
+    d.save(win.path)                         # Original verändern
+    asked = []
+    monkeypatch.setattr(appmod, "yes_no", lambda p, title, *a, **k: asked.append(title) or True)
+    w2 = MainWindow()
+    w2.load(win.path)
+    _wait_worker(w2, app)
+    assert "Dokument verändert" in asked
+    assert w2.checked["030 1234567"] is False and w2.areas == []
+    w2._force_close = True
+    w2.close()
+
+
+def test_discard_dialog_offers_remember(win, tmp_path, monkeypatch):
+    from schwarzwerk import app as appmod, session
+    monkeypatch.setenv("SCHWARZWERK_SESSION_DIR", str(tmp_path / "sitzungen"))
+    monkeypatch.setattr(appmod, "save_discard_cancel", lambda *a, **k: "remember")
+    assert win._confirm_discard()
+    assert session.load_auto(win.path) is not None
+    win._refresh_recent()

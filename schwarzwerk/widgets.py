@@ -137,6 +137,8 @@ def color_dot(color: str, size: int = 10) -> QIcon:
 class RecentList(QListWidget):
     """Liste „Zuletzt geöffnet“: Entf oder Rechtsklick entfernt einen Eintrag."""
     removeRequested = Signal(str)
+    sessionRemove = Signal(str)
+    has_session: set = set()
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Delete and self.currentItem() is not None:
@@ -151,6 +153,9 @@ class RecentList(QListWidget):
         m = QMenu(self)
         m.addAction(theme.make_icon("close", 16), "Aus Liste entfernen",
                     lambda: self.removeRequested.emit(it.data(Qt.UserRole)))
+        if it.data(Qt.UserRole) in self.has_session:
+            m.addAction(theme.make_icon("trash", 16), "Gemerkten Stand löschen",
+                        lambda: self.sessionRemove.emit(it.data(Qt.UserRole)))
         m.exec(e.globalPos())
 
 
@@ -159,6 +164,7 @@ class WelcomePage(QWidget):
     recentChosen = Signal(str)
     recentRemove = Signal(str)
     recentClear = Signal()
+    sessionRemove = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -211,8 +217,9 @@ class WelcomePage(QWidget):
         head.addStretch()
         head.addWidget(self.clear_btn)
         self.recent = RecentList()
-        self.recent.setMaximumHeight(150)
+        self.recent.setMaximumHeight(200)
         self.recent.removeRequested.connect(self.recentRemove)
+        self.recent.sessionRemove.connect(self.sessionRemove)
         self.recent.itemActivated.connect(lambda it: self.recentChosen.emit(it.data(Qt.UserRole)))
         self.recent.itemClicked.connect(lambda it: self.recentChosen.emit(it.data(Qt.UserRole)))
         lay.addLayout(head)
@@ -232,13 +239,16 @@ class WelcomePage(QWidget):
         self.icon.setPixmap(pm)
         self.clear_btn.setIcon(theme.make_icon("trash", 16))
         self.wordmark.update()
-        self.set_recent(self._paths, self._times)
+        self.set_recent(self._paths, self._times, self._notes)
 
     _paths: list = []
     _times: dict = {}
+    _notes: dict = {}
 
-    def set_recent(self, paths: list[str], times: dict | None = None):
-        self._paths, self._times = list(paths), dict(times or {})
+    def set_recent(self, paths: list[str], times: dict | None = None, notes: dict | None = None):
+        """notes: Pfad -> Hinweis auf einen gemerkten Bearbeitungsstand."""
+        self._paths, self._times, self._notes = list(paths), dict(times or {}), dict(notes or {})
+        self.recent.has_session = set(self._notes)
         self.recent.clear()
         paths = [p for p in paths if Path(p).exists()]
         muted = theme.colors()["muted"]
@@ -249,12 +259,15 @@ class WelcomePage(QWidget):
             it.setToolTip(p)
             it.setIcon(theme.make_icon("file", 18))
             self.recent.addItem(it)
-            lab = QLabel(f"<b>{_esc(Path(p).name)}</b>&nbsp;&nbsp;<span style='color:{muted}'>"
+            note = self._notes.get(p)
+            badge = (f"&nbsp;&nbsp;<span style='color:{theme.ACCENT};font-weight:600'>● {_esc(note)}</span>"
+                     if note else "")
+            lab = QLabel(f"<b>{_esc(Path(p).name)}</b>{badge}<br><span style='color:{muted}; font-size:9pt'>"
                          f"{_esc(str(Path(p).parent))}{' · ' + when if when else ''}</span>")
             lab.setTextFormat(Qt.RichText)
             lab.setStyleSheet("background: transparent; padding-left: 4px;")
             lab.setAttribute(Qt.WA_TransparentForMouseEvents)
-            it.setSizeHint(QSize(0, 30))
+            it.setSizeHint(QSize(0, 44))
             self.recent.setItemWidget(it, lab)
         self.recent_label.setVisible(bool(paths))
         self.clear_btn.setVisible(bool(paths))
@@ -658,6 +671,8 @@ SHORTCUTS = [
     ("Leertaste / Entf (in der Liste)", "Begriff an-/abwählen / entfernen"),
     ("Strg+R", "Dokument erneut analysieren"),
     ("Strg+H", "Zur Startseite"),
+    ("Strg+M", "Bearbeitungsstand merken (später weitermachen)"),
+    ("Strg+Umschalt+S", "Bearbeitungsstand als Projektdatei (.swproj) speichern"),
     ("Bild ↑ / Bild ↓", "Vorherige / nächste Seite"),
     ("Klick auf Balken", "Stelle schwärzen / nicht schwärzen"),
     ("Rechtsklick auf Balken", "Optionen (Kategorie ändern, entfernen …)"),
