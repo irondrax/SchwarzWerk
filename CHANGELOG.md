@@ -1,5 +1,12 @@
 # Änderungen
 
+## 0.7.2
+- Updates nur noch als Hotfix: Es werden ausschließlich geänderte Programmdateien geladen (wenige KB),
+  nie mehr das ganze Programm. Jeder Hotfix ist mit SHA-256 geprüft.
+- Größere Versionen werden nicht mehr automatisch installiert; der Hinweis verweist auf die Download-Seite.
+- Start ohne Hotfix: `SchwarzWerk.exe --ohne-hotfix`.
+- Vollständiges Programm: `SchwarzWerk-Komplett.zip` (einmalig manuell installieren, danach nur Hotfixes).
+
 ## 0.7.1
 - Text unter farbigen Unterschriften (z. B. blauer Kugelschreiber) wird wieder lesbar: die Tinte wird vor der
   Texterkennung von Schrift getrennt.

@@ -12,6 +12,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # Historie für den Hotfix-Vergleich
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -33,30 +35,53 @@ jobs:
       - name: ZIP
         shell: pwsh
         run: |
-          Compress-Archive -Path dist\SchwarzWerk -DestinationPath SchwarzWerk-Windows.zip
-          (Get-FileHash SchwarzWerk-Windows.zip -Algorithm SHA256).Hash.ToLower() + "  SchwarzWerk-Windows.zip" | Out-File -Encoding ascii SchwarzWerk-Windows.zip.sha256
+          Compress-Archive -Path dist\SchwarzWerk -DestinationPath SchwarzWerk-Komplett.zip
+          (Get-FileHash SchwarzWerk-Komplett.zip -Algorithm SHA256).Hash.ToLower() + "  SchwarzWerk-Komplett.zip" | Out-File -Encoding ascii SchwarzWerk-Komplett.zip.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: SchwarzWerk-Windows
-          path: SchwarzWerk-Windows.zip
+          path: SchwarzWerk-Komplett.zip
       - name: Version lesen
         id: ver
         shell: pwsh
         run: |
           $v = (Select-String -Path schwarzwerk\__init__.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
           "version=$v" >> $env:GITHUB_OUTPUT
-      - name: Release
+      - name: Hotfix-Paket (nur geänderte Dateien)
+        if: contains(github.event.head_commit.message, '[hotfix]') || contains(github.event.head_commit.message, '[release]')
+        shell: bash
+        continue-on-error: true
+        run: python tools/make_hotfix.py
+      - name: Release (volle Version)
         if: github.event_name == 'release' || contains(github.event.head_commit.message, '[release]')
         uses: softprops/action-gh-release@v2
         with:
+          fail_on_unmatched_files: false
           files: |
-            SchwarzWerk-Windows.zip
-            SchwarzWerk-Windows.zip.sha256
+            SchwarzWerk-Komplett.zip
+            SchwarzWerk-Komplett.zip.sha256
+            SchwarzWerk-Hotfix.zip
+            SchwarzWerk-Hotfix.zip.sha256
           tag_name: ${{ github.event.release.tag_name || format('v{0}', steps.ver.outputs.version) }}
           target_commitish: ${{ github.sha }}
           name: SchwarzWerk v${{ steps.ver.outputs.version }}
           body: |
             **SchwarzWerk** – lokales Schwärzen personenbezogener Daten (PDF, Word, Scans/Bilder mit OCR). Arbeitet komplett offline.
 
-            **Installation:** `SchwarzWerk-Windows.zip` herunterladen, entpacken, `SchwarzWerk.exe` starten.
+            **Neuinstallation:** `SchwarzWerk-Komplett.zip` herunterladen, entpacken, `SchwarzWerk.exe` starten.
+            Updates kommen danach als Hotfix über den Button „Updates“.
             Windows SmartScreen kann warnen, da die EXE nicht signiert ist: „Weitere Informationen“ → „Trotzdem ausführen“.
+
+      - name: Release (nur Hotfix)
+        if: contains(github.event.head_commit.message, '[hotfix]') && !contains(github.event.head_commit.message, '[release]')
+        uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: false
+          files: |
+            SchwarzWerk-Hotfix.zip
+            SchwarzWerk-Hotfix.zip.sha256
+          tag_name: v${{ steps.ver.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: SchwarzWerk v${{ steps.ver.outputs.version }} (Hotfix)
+          body: |
+            Hotfix für SchwarzWerk. Wird im Programm über „Updates“ übernommen; es werden nur die geänderten Dateien geladen.

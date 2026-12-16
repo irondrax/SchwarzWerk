@@ -1,27 +1,30 @@
-"""Update-Funktion: prüft GitHub-Releases, lädt das ZIP, prüft SHA-256 und installiert.
+"""Updates nur als Hotfix: Es werden ausschließlich geänderte Programmdateien geladen (wenige KB),
+nie das ganze Programm. Jeder Hotfix ist mit SHA-256 geprüft und gilt nur für die Basisversion, auf der
+er gebaut wurde. Größere Versionen installiert der Nutzer selbst von Hand.
 
-Es wird nur die Versionsabfrage/der Download durchgeführt – keine Dokumentdaten verlassen den PC.
+Keine Dokumentdaten werden übertragen; es wird nur das Hotfix-Paket von GitHub geladen.
 """
 from __future__ import annotations
 
 import hashlib
+import io
 import json
-import os
-import subprocess
-import sys
-import tempfile
+import shutil
 import urllib.error
 import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
+import overlay_loader
+
 from . import __version__
 from .offline import allow_update_hosts
 
 REPO = "irondrax/SchwarzWerk"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
-ASSET = "SchwarzWerk-Windows.zip"
+RELEASE_PAGE = f"https://github.com/{REPO}/releases/latest"
+ASSET = "SchwarzWerk-Hotfix.zip"
 HEADERS = {"User-Agent": "SchwarzWerk-Updater", "Accept": "application/vnd.github+json"}
 
 
@@ -29,8 +32,9 @@ HEADERS = {"User-Agent": "SchwarzWerk-Updater", "Accept": "application/vnd.githu
 class UpdateInfo:
     version: str
     notes: str
-    zip_url: str
+    zip_url: str | None
     sha_url: str | None
+    manual: bool = False   # neue Hauptversion: nicht automatisch, nur Hinweis mit Download-Seite
 
 
 def _ver(v: str) -> tuple:
@@ -66,72 +70,59 @@ def _download(url: str, progress=None, timeout: int = 60) -> bytes:
             return bytes(buf)
 
 
+def _read_hotfix(blob: bytes) -> dict:
+    """hotfix.json aus dem Paket lesen und die Dateien prüfen."""
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        manifest = json.loads(z.read("hotfix.json").decode("utf-8"))
+        for name, digest in manifest["files"].items():
+            p = Path(name)
+            if p.is_absolute() or ".." in p.parts or p.parts[:1] != ("schwarzwerk",) or p.suffix != ".py":
+                raise RuntimeError("Ungültiger Inhalt im Hotfix.")
+            if hashlib.sha256(z.read(name)).hexdigest() != digest:
+                raise RuntimeError(f"Prüfsumme von {name} stimmt nicht.")
+    return manifest
+
+
 def check() -> UpdateInfo | None:
-    """Neuere Version zurückgeben oder None."""
+    """Neuere Version (Hotfix oder neue Hauptversion) oder None."""
     try:
         data = json.loads(_get(API))
     except urllib.error.HTTPError as e:
-        if e.code == 404:  # noch kein Release veröffentlicht
+        if e.code == 404:  # noch kein Release
             return None
         raise
     tag = data.get("tag_name", "")
-    if _ver(tag) <= _ver(__version__):
-        return None
     assets = {a["name"]: a["browser_download_url"] for a in data.get("assets", [])}
     if ASSET not in assets:
         return None
-    return UpdateInfo(tag.lstrip("vV"), data.get("body") or "", assets[ASSET], assets.get(ASSET + ".sha256"))
+    manifest = _read_hotfix(_download(assets[ASSET], timeout=30))
+    current = overlay_loader.CURRENT or __version__
+    if _ver(manifest["version"]) <= _ver(current):
+        return None
+    if manifest["base"] != overlay_loader.BASE:
+        # Hotfix passt nicht zu dieser Basisversion: keine automatische Installation
+        return UpdateInfo(tag.lstrip("vV"), data.get("body") or "", None, None, manual=True)
+    return UpdateInfo(manifest["version"], data.get("body") or "", assets[ASSET],
+                      assets.get(ASSET + ".sha256"))
 
 
 def is_frozen() -> bool:
+    import sys
     return getattr(sys, "frozen", False)
 
 
-def find_app_root(extracted: Path) -> Path:
-    """ZIP kann die Programmdateien direkt oder in einem Unterordner 'SchwarzWerk' enthalten."""
-    for cand in (extracted, extracted / "SchwarzWerk"):
-        if (cand / "SchwarzWerk.exe").exists():
-            return cand
-    raise RuntimeError("Update-Paket unvollständig (SchwarzWerk.exe fehlt).")
-
-
-def update_script(src: Path, app_dir: Path, pid: int, tmp: Path) -> str:
-    """Hilfsskript: wartet auf das Programmende, kopiert die neuen Dateien und startet neu.
-    WICHTIG: nur überschreiben/ergänzen (/E) – niemals /MIR, das würde fremde Dateien im Ordner löschen."""
-    return ("@echo off\r\n"
-            "title SchwarzWerk wird aktualisiert\r\n"
-            "echo.\r\n"
-            "echo  SchwarzWerk wird aktualisiert. Bitte dieses Fenster nicht schliessen.\r\n"
-            "echo.\r\n"
-            ":warten\r\n"
-            f'tasklist /FI "PID eq {pid}" | find "{pid}" >nul && (timeout /t 1 >nul & goto warten)\r\n'
-            "echo  Programm beendet. Dateien werden kopiert:\r\n"
-            f'robocopy "{src}" "{app_dir}" /E /ETA /R:5 /W:1 /NP\r\n'
-            "echo.\r\n"
-            "echo  Fertig. SchwarzWerk wird neu gestartet ...\r\n"
-            "timeout /t 2 >nul\r\n"
-            f'start "" "{app_dir / "SchwarzWerk.exe"}"\r\n'
-            f'rmdir /s /q "{tmp}"\r\n')
-
-
 def download_and_install(info: UpdateInfo, status=None) -> None:
-    """Lädt das Update, prüft die Prüfsumme und startet ein Hilfsskript, das nach dem
-    Beenden des Programms die Dateien ersetzt und SchwarzWerk neu startet.
-
-    status(phase, fraction, text) meldet den Fortschritt; fraction None = unbestimmt.
-    status-Rückgabe False bricht ab (nur während des Herunterladens wirksam)."""
+    """Lädt den Hotfix, prüft ihn und legt die geänderten Dateien in den Hotfix-Ordner.
+    Beim nächsten Start werden sie verwendet. status(phase, anteil, text) meldet den Fortschritt."""
     def say(phase, frac, text):
         return status(phase, frac, text) if status else True
 
-    if not is_frozen():
-        raise RuntimeError("Automatische Updates sind nur in der installierten EXE-Version möglich.")
-    if not info.sha_url:
-        raise RuntimeError("Das Release enthält keine Prüfsumme – Update aus Sicherheitsgründen abgebrochen.")
+    if not info.zip_url or not info.sha_url:
+        raise RuntimeError("Das Release enthält kein Hotfix-Paket.")
 
     def dl_progress(done, total):
-        mb = lambda b: f"{b / 1048576:.1f}"  # noqa: E731
         frac = (done / total) if total else None
-        text = f"{mb(done)} von {mb(total)} MB" if total else f"{mb(done)} MB"
+        text = f"{done / 1024:.0f} KB von {total / 1024:.0f} KB" if total else f"{done / 1024:.0f} KB"
         return say("download", frac, text)
 
     try:
@@ -142,26 +133,18 @@ def download_and_install(info: UpdateInfo, status=None) -> None:
     expected = _get(info.sha_url).decode().split()[0].lower()
     if hashlib.sha256(blob).hexdigest().lower() != expected:
         raise RuntimeError("Prüfsumme stimmt nicht – Download beschädigt oder manipuliert. Update abgebrochen.")
+    say("install", None, "Übernehme den Hotfix …")
+    manifest = _read_hotfix(blob)
+    if manifest["base"] != overlay_loader.BASE:
+        raise RuntimeError("Der Hotfix passt nicht zu dieser Programmversion.")
 
-    say("extract", None, "Entpacke Update …")
-    tmp = Path(tempfile.mkdtemp(prefix="schwarzwerk_update_"))
-    zpath = tmp / ASSET
-    zpath.write_bytes(blob)
-    new_dir = tmp / "neu"
-    with zipfile.ZipFile(zpath) as z:
-        for name in z.namelist():  # Schutz vor Pfad-Tricks im ZIP
-            if name.startswith(("/", "\\")) or ".." in Path(name).parts:
-                raise RuntimeError("Ungültiger Inhalt im Update-Paket.")
-        z.extractall(new_dir)
-    src = find_app_root(new_dir)
-    app_dir = Path(sys.executable).parent
-    if not (app_dir / "_internal").is_dir():
-        raise RuntimeError("Unerwartete Installation (Ordner „_internal“ fehlt neben SchwarzWerk.exe). "
-                           "Bitte die neue Version manuell herunterladen.")
-    script = tmp / "update.cmd"
-    script.write_text(update_script(src, app_dir, os.getpid(), tmp),
-                      encoding="mbcs" if os.name == "nt" else "utf-8")
-    say("install", None, "Installation startet – SchwarzWerk wird gleich geschlossen.")
-    # Sichtbares Konsolenfenster: zeigt die kopierten Dateien und den Fortschritt der Installation.
-    subprocess.Popen(["cmd", "/c", str(script)], creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
-                     close_fds=True)
+    target = overlay_loader.overlay_dir()
+    staging = target.with_name(target.name + ".neu")
+    shutil.rmtree(staging, ignore_errors=True)
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        for name in manifest["files"]:
+            z.extract(name, staging)
+        (staging / "hotfix.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+    # Alten Hotfix ersetzen: nur dieser Ordner wird berührt
+    shutil.rmtree(target, ignore_errors=True)
+    staging.rename(target)

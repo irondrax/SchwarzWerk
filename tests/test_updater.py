@@ -2,76 +2,124 @@ import hashlib
 import io
 import json
 import socket
+import subprocess
+import sys
 import zipfile
+from pathlib import Path
 
 import pytest
 
 from schwarzwerk import updater
 from schwarzwerk.offline import NetworkBlockedError, allow_update_hosts, block_network
 
-
-def _release(tag):
-    return json.dumps({"tag_name": tag, "body": "Neu", "assets": [
-        {"name": "SchwarzWerk-Windows.zip", "browser_download_url": "https://github.com/x.zip"},
-        {"name": "SchwarzWerk-Windows.zip.sha256", "browser_download_url": "https://github.com/x.sha256"}]}).encode()
+ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_version_compare(monkeypatch):
-    monkeypatch.setattr(updater, "__version__", "0.1.0")
-    monkeypatch.setattr(updater, "_get", lambda url, timeout=30: _release("v0.1.0"))
-    assert updater.check() is None
-    monkeypatch.setattr(updater, "_get", lambda url, timeout=30: _release("v0.2.0"))
-    info = updater.check()
-    assert info.version == "0.2.0" and info.sha_url
-
-
-def test_checksum_mismatch_aborts(monkeypatch):
+def _hotfix_zip(version="0.7.2", base="0.7.1", files=None):
+    files = files or {"schwarzwerk/detect.py": b"X = 1\n"}
+    manifest = {"version": version, "base": base,
+                "files": {n: hashlib.sha256(b).hexdigest() for n, b in files.items()}}
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("SchwarzWerk.exe", b"x")
-    blob = buf.getvalue()
-    monkeypatch.setattr(updater, "is_frozen", lambda: True)
-    monkeypatch.setattr(updater, "_download", lambda url, progress=None, timeout=60: blob)
-    monkeypatch.setattr(updater, "_get", lambda url, timeout=30: b"0" * 64)
-    info = updater.UpdateInfo("9.9", "", "https://github.com/x.zip", "https://github.com/x.sha256")
-    with pytest.raises(RuntimeError, match="Prüfsumme"):
-        updater.download_and_install(info)
-    assert hashlib.sha256(blob).hexdigest() != "0" * 64
+        z.writestr("hotfix.json", json.dumps(manifest))
+        for n, b in files.items():
+            z.writestr(n, b)
+    return buf.getvalue()
 
 
-def test_only_github_allowed_during_update():
-    block_network()
-    with allow_update_hosts():
-        with pytest.raises(NetworkBlockedError):
-            socket.getaddrinfo("example.com", 443)
-    with pytest.raises(NetworkBlockedError):
-        socket.getaddrinfo("api.github.com", 443)  # außerhalb der Update-Prüfung gesperrt
+def test_read_hotfix_accepts_valid_package():
+    m = updater._read_hotfix(_hotfix_zip())
+    assert m["version"] == "0.7.2"
 
 
-def test_update_script_never_mirrors(tmp_path):
-    """Regression: /MIR hätte alle fremden Dateien im Programmordner (z. B. Downloads) gelöscht."""
-    from pathlib import Path
-    script = updater.update_script(Path("C:/tmp/neu"), Path("C:/Users/x/Downloads"), 1234, Path("C:/tmp"))
-    assert "/MIR" not in script.upper() and "/PURGE" not in script.upper()
-    assert " /E " in script
-
-
-def test_find_app_root(tmp_path):
-    (tmp_path / "a" / "SchwarzWerk").mkdir(parents=True)
-    (tmp_path / "a" / "SchwarzWerk" / "SchwarzWerk.exe").write_bytes(b"x")
-    assert updater.find_app_root(tmp_path / "a") == tmp_path / "a" / "SchwarzWerk"
-    (tmp_path / "b").mkdir()
-    (tmp_path / "b" / "SchwarzWerk.exe").write_bytes(b"x")
-    assert updater.find_app_root(tmp_path / "b") == tmp_path / "b"
-    (tmp_path / "c").mkdir()
+@pytest.mark.parametrize("bad", ["../evil.py", "/abs.py", "schwarzwerk/x.exe", "other/x.py"])
+def test_read_hotfix_rejects_bad_paths(bad):
     with pytest.raises(RuntimeError):
-        updater.find_app_root(tmp_path / "c")
+        updater._read_hotfix(_hotfix_zip(files={bad: b"x"}))
+
+
+def test_read_hotfix_rejects_wrong_checksum():
+    blob = bytearray(_hotfix_zip())
+    manifest = {"version": "0.7.2", "base": "0.7.1", "files": {"schwarzwerk/detect.py": "0" * 64}}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("hotfix.json", json.dumps(manifest))
+        z.writestr("schwarzwerk/detect.py", b"X = 1\n")
+    with pytest.raises(RuntimeError, match="Prüfsumme"):
+        updater._read_hotfix(buf.getvalue())
+    assert blob  # Paket selbst unverändert gebaut
+
+
+def test_check_ignores_same_or_older_version(monkeypatch):
+    import overlay_loader
+    monkeypatch.setattr(overlay_loader, "BASE", "0.7.1")
+    monkeypatch.setattr(overlay_loader, "CURRENT", "0.7.1")
+    release = json.dumps({"tag_name": "v0.7.1", "body": "", "assets": [
+        {"name": "SchwarzWerk-Hotfix.zip", "browser_download_url": "https://github.com/h.zip"},
+        {"name": "SchwarzWerk-Hotfix.zip.sha256", "browser_download_url": "https://github.com/h.sha256"}]}).encode()
+    monkeypatch.setattr(updater, "_get", lambda url, timeout=30: release)
+    monkeypatch.setattr(updater, "_download", lambda url, progress=None, timeout=60: _hotfix_zip(version="0.7.1"))
+    assert updater.check() is None
+
+
+def test_check_offers_hotfix_for_same_base(monkeypatch):
+    import overlay_loader
+    monkeypatch.setattr(overlay_loader, "BASE", "0.7.1")
+    monkeypatch.setattr(overlay_loader, "CURRENT", "0.7.1")
+    release = json.dumps({"tag_name": "v0.7.2", "body": "Fix", "assets": [
+        {"name": "SchwarzWerk-Hotfix.zip", "browser_download_url": "https://github.com/h.zip"},
+        {"name": "SchwarzWerk-Hotfix.zip.sha256", "browser_download_url": "https://github.com/h.sha256"}]}).encode()
+    monkeypatch.setattr(updater, "_get", lambda url, timeout=30: release)
+    monkeypatch.setattr(updater, "_download", lambda url, progress=None, timeout=60: _hotfix_zip())
+    info = updater.check()
+    assert info.version == "0.7.2" and info.zip_url and not info.manual
+
+
+def test_check_flags_other_base_as_manual(monkeypatch):
+    import overlay_loader
+    monkeypatch.setattr(overlay_loader, "BASE", "0.6.3")
+    monkeypatch.setattr(overlay_loader, "CURRENT", "0.6.3")
+    release = json.dumps({"tag_name": "v0.7.2", "body": "", "assets": [
+        {"name": "SchwarzWerk-Hotfix.zip", "browser_download_url": "https://github.com/h.zip"}]}).encode()
+    monkeypatch.setattr(updater, "_get", lambda url, timeout=30: release)
+    monkeypatch.setattr(updater, "_download", lambda url, progress=None, timeout=60: _hotfix_zip(base="0.7.1"))
+    info = updater.check()
+    assert info.manual and info.zip_url is None
+
+
+def test_install_writes_only_changed_files(monkeypatch, tmp_path):
+    import overlay_loader
+    target = tmp_path / "hotfix"
+    monkeypatch.setenv("SCHWARZWERK_HOTFIX_DIR", str(target))
+    monkeypatch.setattr(overlay_loader, "BASE", "0.7.1")
+    blob = _hotfix_zip()
+    monkeypatch.setattr(updater, "_download", lambda url, progress=None, timeout=60: blob)
+    monkeypatch.setattr(updater, "_get", lambda url, timeout=30: hashlib.sha256(blob).hexdigest().encode())
+    info = updater.UpdateInfo("0.7.2", "", "https://github.com/h.zip", "https://github.com/h.sha256")
+    updater.download_and_install(info)
+    assert (target / "schwarzwerk" / "detect.py").read_text() == "X = 1\n"
+    assert json.loads((target / "hotfix.json").read_text())["version"] == "0.7.2"
+    assert sorted(p.name for p in target.rglob("*") if p.is_file()) == ["detect.py", "hotfix.json"]
+
+
+def test_overlay_is_used_on_start(tmp_path):
+    """Ein passender Hotfix ersetzt das Modul beim Start; --ohne-hotfix schaltet ihn ab."""
+    d = tmp_path / "hotfix" / "schwarzwerk"
+    d.mkdir(parents=True)
+    (d / "__init__.py").write_text('__version__ = "0.7.1"\n')  # Paketkopf (gleiche Basis)
+    (d / "detect.py").write_text("MARKER = 'hotfix'\n")
+    (tmp_path / "hotfix" / "hotfix.json").write_text(json.dumps({"version": "0.7.2", "base": "0.7.1", "files": {}}))
+    code = ("import sys, os; sys.path.insert(0, %r); import overlay_loader as o;"
+            "print(o.activate(sys.argv)); import schwarzwerk.detect as d; print(d.MARKER)") % str(ROOT)
+    env = {**__import__("os").environ, "SCHWARZWERK_HOTFIX_DIR": str(tmp_path / "hotfix")}
+    run = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert run.stdout.split() == ["0.7.2", "hotfix"], run.stderr
+    run = subprocess.run([sys.executable, "-c", code.replace("sys.argv", "['x', '--ohne-hotfix']")],
+                         env=env, capture_output=True, text=True)
+    assert run.stdout.split()[0] == "0.7.1", run.stderr
 
 
 def test_download_reports_progress_and_can_cancel(monkeypatch):
-    """Der Download meldet laufend den Fortschritt und lässt sich abbrechen."""
-    import io
-
     class FakeResp(io.BytesIO):
         def __init__(self, data):
             super().__init__(data)
@@ -86,15 +134,16 @@ def test_download_reports_progress_and_can_cancel(monkeypatch):
     data = b"x" * (3 * 64 * 1024 + 10)
     monkeypatch.setattr(updater.urllib.request, "urlopen", lambda req, timeout=0: FakeResp(data))
     seen = []
-    out = updater._download("https://github.com/x.zip", lambda d, t: seen.append((d, t)))
-    assert out == data
+    assert updater._download("https://github.com/x.zip", lambda d, t: seen.append((d, t))) == data
     assert seen[-1] == (len(data), len(data)) and len(seen) >= 3
     with pytest.raises(updater.UpdateCancelled):
         updater._download("https://github.com/x.zip", lambda d, t: False)
 
 
-def test_console_update_script_shows_progress():
-    from pathlib import Path
-    script = updater.update_script(Path("C:/tmp/neu"), Path("C:/App"), 1, Path("C:/tmp"))
-    assert "/ETA" in script and "/MIR" not in script.upper()
-    assert "wird aktualisiert" in script
+def test_only_github_allowed_during_update():
+    block_network()
+    with allow_update_hosts():
+        with pytest.raises(NetworkBlockedError):
+            socket.getaddrinfo("example.com", 443)
+    with pytest.raises(NetworkBlockedError):
+        socket.getaddrinfo("api.github.com", 443)

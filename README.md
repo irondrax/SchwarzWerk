@@ -81,7 +81,11 @@ Tests: `pip install pytest && python -m pytest`
 
 ## Neues Release erstellen
 Version in `schwarzwerk/__init__.py` erhöhen und einen Commit mit `[release]` in der Nachricht pushen –
-GitHub Actions baut die EXE, testet sie und veröffentlicht sie als Release (`SchwarzWerk-Windows.zip`).
+GitHub Actions baut die EXE, testet sie und veröffentlicht sie als Release (`SchwarzWerk-Komplett.zip`).
+
+**Hotfixes:** Commit-Nachricht mit `[hotfix]` erzeugt `SchwarzWerk-Hotfix.zip` (nur die geänderten Dateien seit
+`tools/hotfix_base.txt`). Die Basis wird mit `[release]` und einer vollständigen Version neu gesetzt.
+Lokal testen: `python tools/make_hotfix.py`.
 
 ## Updates
 Button **„🔄 Updates“**: fragt – nur auf Knopfdruck und nach Bestätigung – bei GitHub nach einer neuen Version.

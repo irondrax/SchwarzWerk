@@ -108,8 +108,8 @@ class UpdateInstaller(QThread):
 
 class UpdateDialog(QDialog):
     """Fortschrittsfenster für das Update: zeigt Phase, Balken und Dateigröße."""
-    PHASES = [("download", "1  Herunterladen"), ("verify", "2  Prüfsumme prüfen"),
-              ("extract", "3  Entpacken"), ("install", "4  Installieren")]
+    PHASES = [("download", "1  Hotfix herunterladen"), ("verify", "2  Prüfsumme prüfen"),
+              ("install", "3  Übernehmen")]
 
     def __init__(self, parent, version: str):
         super().__init__(parent)
@@ -467,9 +467,10 @@ class MainWindow(QMainWindow):
         if info is None:
             QMessageBox.information(self, "Update", f"Sie verwenden die neueste Version ({__version__}).")
             return
-        if not updater.is_frozen():
-            QMessageBox.information(self, "Update", f"Version {info.version} ist verfügbar.\n"
-                                    "Bitte die neue Version von GitHub herunterladen.")
+        if info.manual or not updater.is_frozen():
+            QMessageBox.information(self, "Neue Hauptversion", f"Version {info.version} ist verfügbar.\n\n"
+                                    "Größere Versionen werden nicht automatisch installiert. Bitte das ZIP der neuen "
+                                    f"Version hier herunterladen und entpacken:\n{updater.RELEASE_PAGE}")
             return
         if not self._confirm_discard():
             return
@@ -497,9 +498,17 @@ class MainWindow(QMainWindow):
 
     def _update_ready(self):
         self._force_close = True
-        self._udlg.finish("Fertig. SchwarzWerk schließt sich – im Konsolenfenster sehen Sie den Fortschritt "
-                          "der Installation.")
-        QTimer.singleShot(1500, QApplication.quit)
+        self._udlg.finish("Hotfix übernommen.")
+        self._udlg.hide()
+        if QMessageBox.question(self, "Update fertig",
+                                "Der Hotfix ist übernommen. Jetzt neu starten, damit er wirkt?") == QMessageBox.Yes:
+            import subprocess
+            if updater.is_frozen():
+                subprocess.Popen([sys.executable, *sys.argv[1:]])
+            QApplication.quit()
+        else:
+            self.upd_btn.setEnabled(True)
+            self.status.showMessage("Hotfix ist installiert – er wirkt nach dem nächsten Start.")
 
     # ================================================================ Einstellungen / Hilfe
     def open_settings(self):
@@ -1195,6 +1204,7 @@ class MainWindow(QMainWindow):
 
 def main():
     block_network()
+    sys.argv = [a for a in sys.argv if a != "--ohne-hotfix"]
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setApplicationName("SchwarzWerk")
