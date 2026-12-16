@@ -110,7 +110,7 @@ class Box:
 
 
 SIG_MIN_W, SIG_MIN_H = 30.0, 6.0      # Punkte
-SIG_MAX_W_FRAC, SIG_MAX_H_FRAC = 0.5, 0.15  # Anteil der Seite
+SIG_MAX_W_FRAC, SIG_MAX_H_FRAC = 0.85, 0.15  # Anteil der Seite (Unterschriften können über die ganze Zeile gehen)
 
 
 def _sig_shape_ok(w: float, h: float, pw: float, ph: float, aspect: float = 1.6) -> bool:
@@ -144,15 +144,21 @@ def signature_rects(page, words: list, is_scan: bool, dpi: int = 150) -> list:
     except Exception:
         pass
     if is_scan:
-        pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY, alpha=False)
-        gray = ocr._to_array(pix)
-        exclude = np.zeros(gray.shape, dtype=bool)
-        k = dpi / 72.0
-        for w in words:
-            x0, y0 = max(0, int(w.rect.x0 * k) - 3), max(0, int(w.rect.y0 * k) - 3)
-            x1, y1 = int(w.rect.x1 * k) + 3, int(w.rect.y1 * k) + 3
-            exclude[y0:y1, x0:x1] = True
-        for x0, y0, x1, y1, n in ocr.find_ink_components(gray, dpi, exclude):
+        colored = ocr.colored_ink_page(page, dpi)
+        if colored is not None:
+            # Farbige Unterschrift: nur die farbige Tinte zählt, schwarzer Text wird nie Teil einer Unterschrift
+            comps = ocr.find_ink_components(np.zeros(colored.shape, np.uint8), dpi, ink=colored)
+        else:
+            pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY, alpha=False)
+            gray = ocr._to_array(pix)
+            exclude = np.zeros(gray.shape, dtype=bool)
+            k = dpi / 72.0
+            for w in words:
+                x0, y0 = max(0, int(w.rect.x0 * k) - 3), max(0, int(w.rect.y0 * k) - 3)
+                x1, y1 = int(w.rect.x1 * k) + 3, int(w.rect.y1 * k) + 3
+                exclude[y0:y1, x0:x1] = True
+            comps = ocr.find_ink_components(gray, dpi, exclude)
+        for x0, y0, x1, y1, n in comps:
             area = max(1, (x1 - x0) * (y1 - y0))
             r = fitz.Rect(x0, y0, x1, y1) * (72.0 / dpi)
             if _sig_shape_ok(r.width, r.height, pw, ph) and 0.03 <= n / area <= 0.5:

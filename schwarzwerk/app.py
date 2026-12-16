@@ -864,6 +864,10 @@ class MainWindow(QMainWindow):
         self.dirty = True
         self.refresh()
         ocr = " · per Texterkennung gelesen" if doc.analysis and doc.analysis.ocr_used and doc.is_pdf_like else ""
+        under = self._text_under_signatures(doc)
+        if under:
+            self.status.showMessage(f"Text unter einer Unterschrift (Seite {', '.join(map(str, under))}) – "
+                                    "bitte prüfen oder mit „Bereich schwärzen“ nachmarkieren.", 12000)
         blank = [i + 1 for i, p in enumerate(doc.analysis.pages if doc.analysis else []) if p.blank]
         blank_txt = f" Leere Seite(n): {', '.join(map(str, blank))} – dort wird nichts geschwärzt." if blank else ""
         self.status.showMessage(f"{len(self.findings)} Treffer gefunden{ocr}.{blank_txt} Bitte prüfen und dann speichern.")
@@ -872,6 +876,18 @@ class MainWindow(QMainWindow):
                                 "Im Dokument wurde kein Text erkannt.\n\nTipp: In den Einstellungen "
                                 "„Texterkennung erzwingen“ aktivieren, eigene Begriffe hinzufügen oder "
                                 "Bereiche mit der Maus schwärzen.")
+
+    def _text_under_signatures(self, doc) -> list[int]:
+        """Seiten, auf denen Text im Bereich einer Unterschrift erkannt wurde (zum Nachprüfen)."""
+        an = doc.analysis if doc else None
+        if not an:
+            return []
+        pages = []
+        for pno, rect in an.signatures:
+            words = an.pages[pno].words
+            if any((w.rect & rect).get_area() > 0.3 * w.rect.get_area() for w in words) and pno + 1 not in pages:
+                pages.append(pno + 1)
+        return pages
 
     def _set_findings(self, findings: list):
         manual = {t: c for t, c in self.findings.items() if c == "MANUELL"}

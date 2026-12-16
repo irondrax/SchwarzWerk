@@ -151,3 +151,33 @@ def test_word_signature_picture_is_replaced(tmp_path):
     docx_redact.redact(str(src), str(out), ["Unterschrift 1"], lambda t: "#c92a2a")
     part = docx_redact.signature_pictures(dx.Document(out))[0][0]
     assert fitz.Pixmap(part.blob).pixel(3, 3)[:3] == (201, 42, 42)
+
+
+def test_colored_signature_over_text(tmp_path):
+    """Blaue Unterschrift über schwarzem Text: der Text wird wieder lesbar, die Unterschrift wird als
+    Ganzes geschwärzt – auch der Datumsbereich darunter."""
+    S = tmp_path
+    d = fitz.open()
+    p = d.new_page(width=595, height=842)
+    p.insert_text((60, 120), "Dürger Str. 165", fontsize=16)
+    p.insert_text((60, 150), "Hamburg, geb.: 12.03.1980", fontsize=16)
+    pix = p.get_pixmap(dpi=200, alpha=False)
+    a = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.stride)[:, :pix.width * 3]
+    a = a.reshape(pix.height, pix.width, 3).copy()
+    k = 200 / 72
+    t = np.linspace(0, 1, 1400)
+    xs = ((150 + 300 * t + 40 * np.cos(t * 40)) * k).astype(int)
+    ys = ((140 + 14 * np.sin(t * 40) + 40 * t) * k).astype(int)
+    for x, y in zip(xs, ys):
+        a[max(0, y - 4):y + 4, max(0, x - 4):x + 4] = (30, 60, 200)
+    o = fitz.open()
+    q = o.new_page(width=595, height=842)
+    q.insert_image(q.rect, pixmap=fitz.Pixmap(fitz.csRGB, pix.width, pix.height, a.tobytes(), 0))
+    path = str(S / "blau.pdf")
+    o.save(path)
+    an = pdf.analyze(path, parallel=False)
+    assert an.signatures, "blaue Unterschrift nicht erkannt"
+    assert "Hamburg" in an.text  # Text unter der Tinte bleibt lesbar
+    (pno, rect) = an.signatures[0]
+    date_area = fitz.Rect(330, 135, 420, 155)  # "12.03.1980" ungefähr
+    assert (rect & date_area).get_area() > 0.5 * date_area.get_area()

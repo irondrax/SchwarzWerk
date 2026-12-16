@@ -1,5 +1,11 @@
 # Änderungen
 
+## 0.7.1
+- Text unter farbigen Unterschriften (z. B. blauer Kugelschreiber) wird wieder lesbar: die Tinte wird vor der
+  Texterkennung von Schrift getrennt.
+- Unterschriften dürfen über die ganze Zeile gehen; ihre Fläche wird vollständig geschwärzt.
+- Hinweis in der Statuszeile, wenn Text unter einer Unterschrift liegt und nachgeprüft werden sollte.
+
 ## 0.7.0
 - Updater: Fortschrittsfenster mit Phasen (Herunterladen mit MB-Anzeige, Prüfsumme, Entpacken, Installieren).
   Die Installation läuft in einem sichtbaren Konsolenfenster mit Dateifortschritt und wird abbrechbar bis zum Start.

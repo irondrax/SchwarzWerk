@@ -138,11 +138,37 @@ def rotate(img: np.ndarray, deg: float) -> np.ndarray:
 
 
 # ------------------------------------------------------------------ OCR
+def colored_mask(rgb: np.ndarray) -> np.ndarray:
+    """Farbige Tinte (Kugelschreiber, Stempel): deutlich gesättigte Pixel. Schwarzer/grauer Text bleibt außen vor."""
+    mx = rgb.max(axis=2).astype(np.int16)
+    mn = rgb.min(axis=2).astype(np.int16)
+    core = ((mx - mn) >= 45) & (mx >= 50)
+    # Randpixel des Strichs (Antialiasing) mit einbeziehen, damit kein Rest der Tinte stehen bleibt
+    grown = core.copy()
+    grown[1:, :] |= core[:-1, :]
+    grown[:-1, :] |= core[1:, :]
+    grown[:, 1:] |= core[:, :-1]
+    grown[:, :-1] |= core[:, 1:]
+    return grown
+
+
+def _render_rgb(page, dpi: int) -> np.ndarray:
+    pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
+    a = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.stride)
+    return a[:, :pix.width * 3].reshape(pix.height, pix.width, 3).copy()
+
+
 def ocr_page(page, tessdata: str, language: str = "deu", preprocess: bool = True):
     """Gibt (Wörter, dpi, Winkel) zurück. Wörter: (x0, y0, x1, y1, text, block, zeile) in Seitenkoordinaten."""
     dpi = choose_dpi(page)
-    pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY, alpha=False)
-    img = _to_array(pix)
+    rgb = _render_rgb(page, dpi)
+    colored = colored_mask(rgb)
+    lum = (rgb[..., 0] * 0.299 + rgb[..., 1] * 0.587 + rgb[..., 2] * 0.114).astype(np.uint8)
+    if colored.sum() > 0.0002 * colored.size:
+        # Farbige Unterschrift auf dem Text: Tinte auf Papierfarbe setzen, damit der Text wieder lesbar wird
+        lum = lum.copy()
+        lum[colored] = 255
+    img = lum
     angle = 0.0
     if preprocess:
         img = normalize(img)
@@ -195,12 +221,14 @@ def page_is_blank(page, dpi: int = 150) -> bool:
     return ink / img.size < 0.0015
 
 
-def find_ink_components(gray: np.ndarray, dpi: int, exclude: np.ndarray | None = None):
+def find_ink_components(gray: np.ndarray, dpi: int, exclude: np.ndarray | None = None,
+                        ink: np.ndarray | None = None):
     """Zusammenhängende Tintenflecken (Handschrift, Zeichnungen). Liefert Rechtecke in Pixeln:
     (x0, y0, x1, y1, Tintenpixel). Text (exclude-Maske) wird vorher ausgeblendet.
     Arbeitet auf halber Auflösung; Striche einer Unterschrift werden per Dilatation verbunden."""
     h, w = gray.shape
-    ink = gray < (np.median(gray) - 45)
+    if ink is None:
+        ink = gray < (np.median(gray) - 45)
     if exclude is not None:
         ink &= ~exclude
     h2, w2 = h // 2 * 2, w // 2 * 2
@@ -237,3 +265,10 @@ def find_ink_components(gray: np.ndarray, dpi: int, exclude: np.ndarray | None =
         n_ink = int(np.count_nonzero(ink[by0:by1, bx0:bx1]))
         out.append((bx0, by0, min(bx1, w), min(by1, h), n_ink))
     return out
+
+
+def colored_ink_page(page, dpi: int = 150):
+    """Maske der farbigen Tinte einer Seite (Pixel), oder None wenn keine vorhanden ist."""
+    rgb = _render_rgb(page, dpi)
+    m = colored_mask(rgb)
+    return m if m.sum() > 0.0002 * m.size else None
