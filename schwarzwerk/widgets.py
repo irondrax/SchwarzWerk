@@ -29,7 +29,7 @@ def wordmark_html() -> str:
     """Logo-Schriftzug: „Schwarz“ in Textfarbe (schwarz auf hell, weiß auf dunkel), „Werk“ rot (weiß auf dunkel)."""
     dark = theme.is_dark()
     schwarz = "#ffffff" if dark else "#111111"
-    werk = "#ffffff" if dark else "#e03131"
+    werk = "#E1394F"  # Logo-Rot, in beiden Designs
     return (f"<span style='font-size:28pt;font-weight:800;'>"
             f"<span style='color:{schwarz}'>Schwarz</span><span style='color:{werk}'>Werk</span></span>"
             f"<br><span style='font-size:9pt;letter-spacing:2px;color:{theme.colors()['muted']}'>"
