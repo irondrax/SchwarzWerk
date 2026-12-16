@@ -26,9 +26,8 @@ GROUP_HINT = {
 
 
 class Wordmark(QWidget):
-    """Logo-Schriftzug „SchwarzWerk“: „Schwarz“ schwarz, „Werk“ in Markenrot – in beiden Designs.
-    Im Dunkelmodus bekommen „Schwarz“ und „Werk“ eine feine helle Kontur, damit sie auf dunklem Grund lesbar bleiben.
-    Wird als Pfad gemalt (scharf in jeder Größe)."""
+    """Logo-Schriftzug „SchwarzWerk“: „Werk“ immer in Markenrot #E1394F; „Schwarz“ schwarz im hellen Design,
+    weiß im Dunkelmodus (lesbar auf dunklem Grund). Wird als Pfad gemalt (scharf in jeder Größe)."""
 
     def __init__(self, px: int = 20, subtitle: bool = False, align=Qt.AlignLeft, parent=None):
         super().__init__(parent)
@@ -67,7 +66,7 @@ class Wordmark(QWidget):
         return self.sizeHint()
 
     def paintEvent(self, _e):
-        from PySide6.QtGui import QFontMetrics, QPainter, QPainterPath, QPen
+        from PySide6.QtGui import QFontMetrics, QPainter, QPainterPath
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         font = self._font()
@@ -79,14 +78,8 @@ class Wordmark(QWidget):
         black.addText(x, y, font, "Schwarz")
         red = QPainterPath()
         red.addText(x + fm.horizontalAdvance("Schwarz"), y, font, "Werk")
-        if theme.is_dark():  # helle Kontur um „Schwarz“ und „Werk“ -> lesbar auf dunklem Grund
-            halo = QColor(255, 255, 255, 235)
-            p.setPen(QPen(halo, max(1.0, self.px * 0.05), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            p.setBrush(Qt.NoBrush)
-            p.drawPath(black)
-            p.drawPath(red)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(theme.BRAND_BLACK))
+        p.setBrush(QColor("#ffffff" if theme.is_dark() else theme.BRAND_BLACK))
         p.drawPath(black)
         p.setBrush(QColor(theme.ACCENT))
         p.drawPath(red)

@@ -217,7 +217,7 @@ def test_theme_switch_redraws_icons_and_wordmark(win):
     assert not theme.is_dark()
 
 
-def test_wordmark_colors_and_dark_outline(app):
+def test_wordmark_colors_light_and_dark(app):
     from PySide6.QtGui import QColor, QImage
     from schwarzwerk import theme
     from schwarzwerk.widgets import Wordmark
@@ -238,8 +238,8 @@ def test_wordmark_colors_and_dark_outline(app):
         white = any(c.lightness() > 235 for c in cols)
         return red, black, white
 
-    assert render("light") == (True, True, False)   # kein heller Rand im hellen Design
-    assert render("dark") == (True, True, True)     # „Schwarz“ bleibt schwarz, mit hellem Rand
+    assert render("light") == (True, True, False)   # hell: „Schwarz“ schwarz, „Werk“ rot
+    assert render("dark") == (True, False, True)    # dunkel: „Schwarz“ weiß, „Werk“ rot, kein Rand
     theme.apply(app, "light")
 
 

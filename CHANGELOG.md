@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.8.1 (Hotfix)
+- Schriftzug im Dunkelmodus ohne weißen Rand: „Schwarz“ ist weiß, „Werk“ bleibt #E1394F.
+
 ## 0.8.0
 Fehler
 - Hell/Dunkel-Wechsel: Symbole, Logo, Schriftzug und Hinweise wurden nicht neu gezeichnet und blieben in der
