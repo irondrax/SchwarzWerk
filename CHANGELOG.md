@@ -1,5 +1,10 @@
 # Änderungen
 
+## 0.7.3
+- Neues Logo: Symbol aus dem Logo-Bild für Fenster, Taskleiste und Startseite; Schriftzug „Schwarz“ in Textfarbe,
+  „Werk“ in #E1394F.
+- Rückfragen (Speichern/Verwerfen/Abbrechen, Ja/Nein) mit deutschen Schaltflächen.
+
 ## 0.7.2
 - Updates nur noch als Hotfix: Es werden ausschließlich geänderte Programmdateien geladen (wenige KB),
   nie mehr das ganze Programm. Jeder Hotfix ist mit SHA-256 geprüft.
