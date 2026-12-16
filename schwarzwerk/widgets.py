@@ -25,6 +25,17 @@ GROUP_HINT = {
 }
 
 
+def wordmark_html() -> str:
+    """Logo-Schriftzug: „Schwarz“ in Textfarbe (schwarz auf hell, weiß auf dunkel), „Werk“ rot (weiß auf dunkel)."""
+    dark = theme.is_dark()
+    schwarz = "#ffffff" if dark else "#111111"
+    werk = "#ffffff" if dark else "#e03131"
+    return (f"<span style='font-size:28pt;font-weight:800;'>"
+            f"<span style='color:{schwarz}'>Schwarz</span><span style='color:{werk}'>Werk</span></span>"
+            f"<br><span style='font-size:9pt;letter-spacing:2px;color:{theme.colors()['muted']}'>"
+            "DOKUMENTENSCHWÄRZUNG</span>")
+
+
 def color_dot(color: str, size: int = 10) -> QIcon:
     from PySide6.QtGui import QPainter
     pm = QPixmap(size, size)
@@ -79,8 +90,8 @@ class WelcomePage(QWidget):
         icon = QLabel()
         icon.setPixmap(theme.app_icon_pixmap(72))
         icon.setAlignment(Qt.AlignCenter)
-        title = QLabel("Dokument schwärzen")
-        title.setObjectName("Title")
+        title = QLabel(wordmark_html())
+        title.setTextFormat(Qt.RichText)
         title.setAlignment(Qt.AlignCenter)
         sub = QLabel("Ziehen Sie eine Datei in dieses Fenster oder wählen Sie sie aus.\n"
                      "PDF · Word (.docx) · Scans und Fotos (JPG, PNG, TIFF)")

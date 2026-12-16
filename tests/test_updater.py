@@ -108,15 +108,17 @@ def test_overlay_is_used_on_start(tmp_path):
     d.mkdir(parents=True)
     (d / "__init__.py").write_text('__version__ = "0.7.1"\n')  # Paketkopf (gleiche Basis)
     (d / "detect.py").write_text("MARKER = 'hotfix'\n")
-    (tmp_path / "hotfix" / "hotfix.json").write_text(json.dumps({"version": "0.7.2", "base": "0.7.1", "files": {}}))
+    from schwarzwerk import __version__ as base
+    (tmp_path / "hotfix" / "hotfix.json").write_text(
+        json.dumps({"version": "9.9.9", "base": base, "files": {}}))
     code = ("import sys, os; sys.path.insert(0, %r); import overlay_loader as o;"
             "print(o.activate(sys.argv)); import schwarzwerk.detect as d; print(d.MARKER)") % str(ROOT)
     env = {**__import__("os").environ, "SCHWARZWERK_HOTFIX_DIR": str(tmp_path / "hotfix")}
     run = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
-    assert run.stdout.split() == ["0.7.2", "hotfix"], run.stderr
+    assert run.stdout.split() == ["9.9.9", "hotfix"], run.stderr
     run = subprocess.run([sys.executable, "-c", code.replace("sys.argv", "['x', '--ohne-hotfix']")],
                          env=env, capture_output=True, text=True)
-    assert run.stdout.split()[0] == "0.7.1", run.stderr
+    assert run.stdout.split()[0] == base, run.stderr
 
 
 def test_download_reports_progress_and_can_cancel(monkeypatch):
