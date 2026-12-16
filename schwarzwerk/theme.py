@@ -5,14 +5,18 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPalette, QPixmap
 from PySide6.QtWidgets import QApplication
 
-ACCENT = "#2f6fde"
+ACCENT = "#E1394F"          # Markenrot (Logo „Werk“)
+ACCENT_HOVER = "#c92f44"
+ACCENT_PRESSED = "#b02a3c"
+BRAND_BLACK = "#111111"     # Logo „Schwarz“
+WARN = "#e67700"            # Warnhinweise (Bernstein, unterscheidbar vom Akzent)
 GROUP_COLORS = {"Unterschrift": "#343a40", "Name": "#e8590c", "Adresse": "#1c7ed6", "Organisation": "#7950f2",
                 "Sonstiges": "#2f9e44", None: "#868e96"}
 
 LIGHT = dict(bg="#f3f4f6", surface="#ffffff", surface2="#f8f9fa", border="#dde1e6", text="#1f2328",
-             muted="#6b7280", canvas="#e5e7eb", hover="#eef2f7", sel="#dbe7fb")
+             muted="#6b7280", canvas="#e5e7eb", hover="#f1f2f4", sel="#fde4e7")
 DARK = dict(bg="#1e1f22", surface="#2b2d31", surface2="#313338", border="#3f4248", text="#e6e7e9",
-            muted="#9aa0a6", canvas="#17181a", hover="#35373c", sel="#2c4a7a")
+            muted="#9aa0a6", canvas="#17181a", hover="#35373c", sel="#4a2128")
 
 # Schwärzungsfarben: deckend, gut voneinander unterscheidbar (auch für Rot-Grün-Schwäche:
 # Blau/Orange/Violett/Grau als Kontrast). Eigene Farben werden in den Einstellungen gespeichert.
@@ -76,7 +80,16 @@ QPushButton:pressed, QToolButton:pressed {{ background: {c['sel']}; }}
 QPushButton:checked, QToolButton:checked {{ background: {c['sel']}; border-color: {ACCENT}; }}
 QPushButton:disabled, QToolButton:disabled {{ color: {c['muted']}; background: {c['surface2']}; }}
 QPushButton#Primary {{ background: {ACCENT}; color: white; border: none; font-weight: 600; padding: 7px 18px; }}
-QPushButton#Primary:hover {{ background: #255bc0; }}
+QPushButton#Primary:hover {{ background: {ACCENT_HOVER}; }}
+QPushButton#Primary:pressed {{ background: {ACCENT_PRESSED}; }}
+QToolButton#Segment {{ border-radius: 0; padding: 5px 14px; }}
+QToolButton#SegmentLeft {{ border-top-right-radius: 0; border-bottom-right-radius: 0; padding: 5px 14px; }}
+QToolButton#SegmentRight {{ border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: none;
+    padding: 5px 14px; }}
+QToolButton#SegmentLeft:checked, QToolButton#SegmentRight:checked {{ background: {ACCENT}; color: white;
+    border-color: {ACCENT}; }}
+QFrame#SuccessBar {{ background: rgba(47,158,68,0.12); border: 1px solid rgba(47,158,68,0.45); border-radius: 8px; }}
+QLabel#Empty {{ color: {c['muted']}; padding: 18px; }}
 QPushButton#Primary:disabled {{ background: {c['border']}; color: {c['muted']}; }}
 QPushButton#Big {{ font-size: 11pt; padding: 9px 22px; }}
 QToolButton {{ padding: 5px 8px; }}
@@ -147,32 +160,44 @@ def apply(app: QApplication, mode: str = "system") -> None:
     app.setStyleSheet(_qss(c).replace(":/sw/check.svg", _register_check_icon()))
 
 
-# Symbolbereich im Logo (Pixel des Originalbilds 330x240), ohne Schriftzug
-LOGO_SYMBOL_BOX = (100, 14, 144, 142)
+def _dpr() -> float:
+    app = QApplication.instance()
+    try:
+        return max(1.0, app.primaryScreen().devicePixelRatio()) if app else 1.0
+    except Exception:
+        return 1.0
 
 
-def _logo_file():
+def _asset(name: str):
     import sys
     from pathlib import Path
     for base in (Path(getattr(sys, "_MEIPASS", "")) / "schwarzwerk" / "assets",
                  Path(__file__).resolve().parent / "assets"):
-        if (base / "logo.png").is_file():
-            return base / "logo.png"
+        if (base / name).is_file():
+            return base / name
     return None
 
 
 def logo_symbol_pixmap(size: int) -> QPixmap | None:
-    """Symbol aus dem Logo-Bild (wie vorgegeben). None, wenn das Bild fehlt."""
-    from PySide6.QtGui import QImage
-    f = _logo_file()
+    """Ausgeschnittenes Logo-Symbol (transparenter Hintergrund außen, weiße Seite innen),
+    quadratisch zentriert und in Bildschirmauflösung. None, wenn die Datei fehlt."""
+    f = _asset("symbol.png")
     if f is None:
         return None
-    img = QImage(str(f))
-    if img.isNull():
+    src = QPixmap(str(f))
+    if src.isNull():
         return None
-    x, y, w, h = LOGO_SYMBOL_BOX
-    img = img.copy(x, y, w, h)  # Symbol wie im Logo (Hintergrund bleibt erhalten)
-    return QPixmap.fromImage(img).scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    dpr = _dpr()
+    px = max(1, round(size * dpr))
+    scaled = src.scaled(px, px, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    out = QPixmap(px, px)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.drawPixmap((px - scaled.width()) // 2, (px - scaled.height()) // 2, scaled)
+    p.end()
+    out.setDevicePixelRatio(dpr)
+    return out
 
 
 def app_icon_pixmap(size: int = 256) -> QPixmap:
@@ -216,11 +241,13 @@ def make_icon(name: str, size: int = 20, color: str | None = None) -> QIcon:
     from PySide6.QtCore import QPointF
     from PySide6.QtGui import QPainterPath, QPen
     col = QColor(color or colors()["text"])
-    pm = QPixmap(size, size)
+    dpr = _dpr()
+    px = max(1, round(size * dpr))  # in Bildschirmauflösung zeichnen -> scharf auf HiDPI
+    pm = QPixmap(px, px)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
-    s = size / 24.0
+    s = px / 24.0
     pen = QPen(col, 2.0 * s, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
     p.setPen(pen)
     p.setBrush(Qt.NoBrush)
@@ -321,6 +348,38 @@ def make_icon(name: str, size: int = 20, color: str | None = None) -> QIcon:
         path.lineTo(17.5 * s, 10 * s)
         p.drawPath(path)
         line((10, 20), (10, 15), (14, 15), (14, 20))
+    elif name == "sun":
+        import math
+        p.drawEllipse(QPointF(12 * s, 12 * s), 4 * s, 4 * s)
+        for k in range(8):
+            a = k * math.pi / 4
+            line((12 + 7 * math.cos(a), 12 + 7 * math.sin(a)), (12 + 9.5 * math.cos(a), 12 + 9.5 * math.sin(a)))
+    elif name == "moon":
+        path = QPainterPath()
+        path.addEllipse(QPointF(12 * s, 12 * s), 8 * s, 8 * s)
+        cut = QPainterPath()
+        cut.addEllipse(QPointF(16.5 * s, 8.5 * s), 7 * s, 7 * s)
+        p.setPen(Qt.NoPen)
+        p.setBrush(col)
+        p.drawPath(path.subtracted(cut))
+    elif name == "open":
+        path = QPainterPath(QPointF(3 * s, 18 * s))
+        path.lineTo(3 * s, 6 * s)
+        path.lineTo(9 * s, 6 * s)
+        path.lineTo(11 * s, 8.5 * s)
+        path.lineTo(19 * s, 8.5 * s)
+        path.lineTo(19 * s, 11 * s)
+        p.drawPath(path)
+        path = QPainterPath(QPointF(3 * s, 18 * s))
+        path.lineTo(6.5 * s, 11 * s)
+        path.lineTo(22 * s, 11 * s)
+        path.lineTo(18.5 * s, 18 * s)
+        path.closeSubpath()
+        p.drawPath(path)
+    elif name == "next":
+        line((9, 5), (16, 12), (9, 19))
+    elif name == "prev":
+        line((15, 5), (8, 12), (15, 19))
     elif name == "file":
         path = QPainterPath(QPointF(6 * s, 3 * s))
         path.lineTo(14 * s, 3 * s)
@@ -330,4 +389,5 @@ def make_icon(name: str, size: int = 20, color: str | None = None) -> QIcon:
         path.closeSubpath()
         p.drawPath(path)
     p.end()
+    pm.setDevicePixelRatio(dpr)
     return QIcon(pm)

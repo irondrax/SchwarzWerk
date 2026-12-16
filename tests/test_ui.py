@@ -193,3 +193,98 @@ def test_logo_symbol_is_used_for_icon():
     img = pm.toImage()
     assert any(img.pixelColor(x, y).alpha() > 200 and img.pixelColor(x, y).red() > 150
                for x in range(img.width()) for y in range(img.height()))  # rote Kante vorhanden
+
+
+def _avg_icon_lum(btn):
+    img = btn.icon().pixmap(20, 20).toImage()
+    vals = [img.pixelColor(x, y) for x in range(img.width()) for y in range(img.height())]
+    vals = [c for c in vals if c.alpha() > 128]
+    return sum(c.lightness() for c in vals) / max(1, len(vals))
+
+
+def test_theme_switch_redraws_icons_and_wordmark(win):
+    """Regression: Symbole behielten nach dem Hell/Dunkel-Wechsel die alte Farbe."""
+    from schwarzwerk import theme
+    win.opts["theme"] = "light"
+    win.apply_theme()
+    light = _avg_icon_lum(win.undo_btn)
+    win.toggle_theme()
+    assert theme.is_dark()
+    dark = _avg_icon_lum(win.undo_btn)
+    assert dark > light + 100  # helle Symbole auf dunklem Grund
+    assert win.theme_btn.property("sw_icon") == "sun"
+    win.toggle_theme()
+    assert not theme.is_dark()
+
+
+def test_wordmark_colors_and_dark_outline(app):
+    from PySide6.QtGui import QColor, QImage
+    from schwarzwerk import theme
+    from schwarzwerk.widgets import Wordmark
+
+    def render(mode):
+        theme.apply(app, mode)
+        w = Wordmark(40)
+        w.resize(w.sizeHint())
+        img = QImage(w.size(), QImage.Format_ARGB32)
+        img.fill(QColor(30, 31, 34))
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QRegion
+        from PySide6.QtWidgets import QWidget
+        w.render(img, QPoint(0, 0), QRegion(), QWidget.RenderFlag.DrawChildren)
+        cols = [img.pixelColor(x, y) for x in range(img.width()) for y in range(img.height())]
+        red = any(abs(c.red() - 0xE1) < 12 and abs(c.green() - 0x39) < 12 and abs(c.blue() - 0x4F) < 12 for c in cols)
+        black = any(c.red() < 30 and c.green() < 30 and c.blue() < 30 for c in cols)
+        white = any(c.lightness() > 235 for c in cols)
+        return red, black, white
+
+    assert render("light") == (True, True, False)   # kein heller Rand im hellen Design
+    assert render("dark") == (True, True, True)     # „Schwarz“ bleibt schwarz, mit hellem Rand
+    theme.apply(app, "light")
+
+
+def test_logo_symbol_cut_out(app):
+    from schwarzwerk import theme
+    img = theme.logo_symbol_pixmap(128).toImage()
+    assert img.pixelColor(0, 0).alpha() == 0                      # Hintergrund außen transparent
+    mid = img.pixelColor(img.width() // 2, int(img.height() * 0.22))
+    assert mid.alpha() == 255 and mid.lightness() > 240            # weiße Seite innen bleibt
+
+
+def test_single_key_shortcuts_ignored_while_typing(win, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    monkeypatch.setattr(QApplication, "focusWidget", staticmethod(lambda: win.tree))
+    assert not win._plain_key_ok()
+    monkeypatch.setattr(QApplication, "focusWidget", staticmethod(lambda: win.search))
+    assert not win._plain_key_ok()
+    monkeypatch.setattr(QApplication, "focusWidget", staticmethod(lambda: win.view))
+    assert win._plain_key_ok()
+
+
+def test_goto_box_cycles_through_redactions(win):
+    n = len(win._active_boxes())
+    assert n >= 2
+    win.goto_box(1)
+    assert win.nav_label.text() == f"1 / {n}"
+    win.goto_box(-1)
+    assert win.nav_label.text() == f"{n} / {n}"
+
+
+def test_plural_and_saved_bar_remembers_folder(win, tmp_path):
+    from schwarzwerk.app import plural
+    assert plural(1, "Stelle", "Stellen") == "Stelle" and plural(2, "Stelle", "Stellen") == "Stellen"
+    out = tmp_path / "x_geschwaerzt.pdf"
+    out.write_bytes(b"%PDF-1.4")
+    win._saved(str(out), 1)
+    assert win.settings.value("last_save_dir", "", type=str) == str(tmp_path)
+    assert "1 Stelle geschwärzt" in win.success_text.text()
+    assert not win.success.isHidden()
+
+
+def test_progress_starts_without_page_zero(win):
+    win.reanalyze()
+    w = win.worker
+    w.progress.emit(0, 3)  # direkt verarbeitet (gleicher Thread), bevor die echte Analyse weitermeldet
+    assert "vorbereitet" in win.banner.label.text() and "Seite 0" not in win.banner.label.text()
+    w.wait(30000)
+    QApplication.processEvents()

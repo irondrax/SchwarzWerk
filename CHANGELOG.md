@@ -1,5 +1,27 @@
 # Änderungen
 
+## 0.8.0
+Fehler
+- Hell/Dunkel-Wechsel: Symbole, Logo, Schriftzug und Hinweise wurden nicht neu gezeichnet und blieben in der
+  alten Farbe. Jetzt wird alles Farbabhängige erneuert; „Wie Windows“ folgt dem System auch während der Laufzeit.
+- Fortschritt zeigte anfangs „Seite 0 von N“; Einzahl/Mehrzahl in der Zusammenfassung („1 Stelle“).
+- Ein-Tasten-Kürzel B/O lösten auch beim Tippen in Liste oder Suchfeld aus.
+
+Design
+- Logo-Symbol sauber ausgeschnitten (Hintergrund außen transparent, weiße Seite bleibt); scharf auf HiDPI.
+- Schriftzug „Schwarz“ schwarz, „Werk“ #E1394F – in beiden Designs; im Dunkelmodus mit hellem Rand.
+- Akzentfarbe Markenrot #E1394F; Warnhinweise in Bernstein.
+- Kopfleiste aufgeräumt: Symbole für Startseite, Öffnen, Hell/Dunkel-Schnellschalter, Einstellungen, Hilfe, Updates.
+- Umschalter „Geschwärzt | Original“; schlankere Ansichtsleiste; breitere Trefferliste.
+- Leere Kategorien gedämpft; Hinweis, wenn nichts gefunden wurde.
+- „Zuletzt geöffnet“ mit Dateiname, Ordner und Zeitpunkt („heute 14:32“).
+
+Komfort
+- F3 / Umschalt+F3: nächste/vorherige geschwärzte Stelle; Enter im Suchfeld springt zum Treffer.
+- In der Liste: Leertaste = an/abwählen, Entf = entfernen.
+- Nach dem Speichern: Hinweisleiste mit „Datei öffnen / Ordner öffnen“ statt Dialog; letzter Speicherordner wird gemerkt.
+- Strg+R erneut analysieren; „Ganze Seite“ (Strg+9) und 100 % (Strg+1).
+
 ## 0.7.3
 - Neues Logo: Symbol aus dem Logo-Bild für Fenster, Taskleiste und Startseite; Schriftzug „Schwarz“ in Textfarbe,
   „Werk“ in #E1394F.

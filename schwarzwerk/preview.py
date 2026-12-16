@@ -251,6 +251,19 @@ class PageView(QGraphicsView):
             self.set_zoom(min((self.viewport().width() - 12) / w, 2.0))
         self.centerOn(self.sceneRect().center().x(), self.mapToScene(self.viewport().rect().center()).y())
 
+    def fit_page(self):
+        """Ganze aktuelle Seite im Fenster zeigen."""
+        if not self.offsets or not self._items:
+            return
+        page = max(0, self._page)
+        item = self._items[page]
+        h = item.pixmap().height() * DPI / self._rendered[page]
+        w = item.pixmap().width() * DPI / self._rendered[page]
+        vw, vh = self.viewport().width() - 12, self.viewport().height() - 12
+        if w > 0 and h > 0:
+            self.set_zoom(min(vw / w, vh / h))
+        self.centerOn(w / 2, self.offsets[page] + h / 2)
+
     def wheelEvent(self, e):
         if e.modifiers() & Qt.ControlModifier:
             self.zoom(1.12 if e.angleDelta().y() > 0 else 1 / 1.12)

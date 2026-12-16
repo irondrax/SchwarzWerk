@@ -25,15 +25,105 @@ GROUP_HINT = {
 }
 
 
-def wordmark_html() -> str:
-    """Logo-Schriftzug: „Schwarz“ in Textfarbe (schwarz auf hell, weiß auf dunkel), „Werk“ rot (weiß auf dunkel)."""
-    dark = theme.is_dark()
-    schwarz = "#ffffff" if dark else "#111111"
-    werk = "#E1394F"  # Logo-Rot, in beiden Designs
-    return (f"<span style='font-size:28pt;font-weight:800;'>"
-            f"<span style='color:{schwarz}'>Schwarz</span><span style='color:{werk}'>Werk</span></span>"
-            f"<br><span style='font-size:9pt;letter-spacing:2px;color:{theme.colors()['muted']}'>"
-            "DOKUMENTENSCHWÄRZUNG</span>")
+class Wordmark(QWidget):
+    """Logo-Schriftzug „SchwarzWerk“: „Schwarz“ schwarz, „Werk“ in Markenrot – in beiden Designs.
+    Im Dunkelmodus bekommt „Schwarz“ eine feine helle Kontur, damit es auf dunklem Grund lesbar bleibt.
+    Wird als Pfad gemalt (scharf in jeder Größe)."""
+
+    def __init__(self, px: int = 20, subtitle: bool = False, align=Qt.AlignLeft, parent=None):
+        super().__init__(parent)
+        self.px, self.subtitle, self.align = px, subtitle, align
+        self.setAccessibleName("SchwarzWerk")
+
+    def _font(self):
+        from PySide6.QtGui import QFont
+        f = QFont()
+        f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Inter", "DejaVu Sans"])
+        f.setPixelSize(self.px)
+        f.setWeight(QFont.Black if self.px >= 24 else QFont.Bold)
+        return f
+
+    def _sub_font(self):
+        from PySide6.QtGui import QFont
+        f = QFont()
+        f.setFamilies(["Segoe UI Variable Text", "Segoe UI", "Inter", "DejaVu Sans"])
+        f.setPixelSize(max(9, round(self.px * 0.32)))
+        f.setLetterSpacing(QFont.AbsoluteSpacing, max(1.0, self.px * 0.08))
+        f.setWeight(QFont.DemiBold)
+        return f
+
+    def sizeHint(self):
+        from PySide6.QtGui import QFontMetrics
+        fm = QFontMetrics(self._font())
+        w = fm.horizontalAdvance("SchwarzWerk") + 6
+        h = fm.height() + 4
+        if self.subtitle:
+            sfm = QFontMetrics(self._sub_font())
+            w = max(w, sfm.horizontalAdvance("DOKUMENTENSCHWÄRZUNG") + 6)
+            h += sfm.height() + 2
+        return QSize(w, h)
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+    def paintEvent(self, _e):
+        from PySide6.QtGui import QFontMetrics, QPainter, QPainterPath, QPen
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        font = self._font()
+        fm = QFontMetrics(font)
+        total = fm.horizontalAdvance("SchwarzWerk")
+        x = 3 if not (self.align & Qt.AlignHCenter) else (self.width() - total) / 2
+        y = 2 + fm.ascent()
+        black = QPainterPath()
+        black.addText(x, y, font, "Schwarz")
+        red = QPainterPath()
+        red.addText(x + fm.horizontalAdvance("Schwarz"), y, font, "Werk")
+        if theme.is_dark():  # helle Kontur unter dem Schwarz -> lesbar auf dunklem Grund
+            halo = QColor(255, 255, 255, 235)
+            p.setPen(QPen(halo, max(1.6, self.px * 0.09), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(black)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(theme.BRAND_BLACK))
+        p.drawPath(black)
+        p.setBrush(QColor(theme.ACCENT))
+        p.drawPath(red)
+        if self.subtitle:
+            sf = self._sub_font()
+            sfm = QFontMetrics(sf)
+            text = "DOKUMENTENSCHWÄRZUNG"
+            sw = sfm.horizontalAdvance(text)
+            sx = 3 if not (self.align & Qt.AlignHCenter) else (self.width() - sw) / 2
+            p.setFont(sf)
+            p.setPen(QColor(theme.colors()["muted"]))
+            p.drawText(round(sx), round(y + fm.descent() + 2 + sfm.ascent()), text)
+        p.end()
+
+
+def _esc(text: str) -> str:
+    import html
+    return html.escape(text)
+
+
+def relative_time(iso: str | None) -> str:
+    """„heute 14:32“, „gestern 09:10“, „vor 3 Tagen“, „12.03.2026“."""
+    if not iso:
+        return ""
+    from datetime import datetime
+    try:
+        t = datetime.fromisoformat(iso)
+    except ValueError:
+        return ""
+    now = datetime.now()
+    days = (now.date() - t.date()).days
+    if days == 0:
+        return f"heute {t:%H:%M}"
+    if days == 1:
+        return f"gestern {t:%H:%M}"
+    if 1 < days < 7:
+        return f"vor {days} Tagen"
+    return f"{t:%d.%m.%Y}"
 
 
 def color_dot(color: str, size: int = 10) -> QIcon:
@@ -87,12 +177,10 @@ class WelcomePage(QWidget):
         lay.setContentsMargins(36, 32, 36, 28)
         lay.setSpacing(12)
 
-        icon = QLabel()
-        icon.setPixmap(theme.app_icon_pixmap(72))
-        icon.setAlignment(Qt.AlignCenter)
-        title = QLabel(wordmark_html())
-        title.setTextFormat(Qt.RichText)
-        title.setAlignment(Qt.AlignCenter)
+        self.icon = QLabel()
+        self.icon.setAlignment(Qt.AlignCenter)
+        self.wordmark = Wordmark(40, subtitle=True, align=Qt.AlignHCenter)
+        title = self.wordmark
         sub = QLabel("Ziehen Sie eine Datei in dieses Fenster oder wählen Sie sie aus.\n"
                      "PDF · Word (.docx) · Scans und Fotos (JPG, PNG, TIFF)")
         sub.setProperty("muted", True)
@@ -106,8 +194,8 @@ class WelcomePage(QWidget):
         badge.setObjectName("Badge")
         badge.setAlignment(Qt.AlignCenter)
 
-        for w in (icon, title, sub):
-            lay.addWidget(w)
+        for w in (self.icon, title, sub):
+            lay.addWidget(w, 0, Qt.AlignHCenter)
         row = QHBoxLayout()
         row.addStretch()
         row.addWidget(btn)
@@ -122,7 +210,6 @@ class WelcomePage(QWidget):
         self.recent_label = QLabel("Zuletzt geöffnet")
         self.recent_label.setStyleSheet("font-weight:600; margin-top:10px;")
         self.clear_btn = QPushButton("Liste leeren")
-        self.clear_btn.setIcon(theme.make_icon("trash", 16))
         self.clear_btn.setToolTip("Alle Einträge aus „Zuletzt geöffnet“ entfernen (die Dateien bleiben)")
         self.clear_btn.clicked.connect(self.recentClear)
         head = QHBoxLayout()
@@ -136,6 +223,7 @@ class WelcomePage(QWidget):
         self.recent.itemClicked.connect(lambda it: self.recentChosen.emit(it.data(Qt.UserRole)))
         lay.addLayout(head)
         lay.addWidget(self.recent)
+        self.retheme()
 
         h = QHBoxLayout()
         h.addStretch()
@@ -144,14 +232,36 @@ class WelcomePage(QWidget):
         outer.addLayout(h)
         outer.addStretch(2)
 
-    def set_recent(self, paths: list[str]):
+    def retheme(self):
+        """Farbabhängige Teile neu zeichnen (nach Hell/Dunkel-Wechsel)."""
+        pm = theme.app_icon_pixmap(88)
+        self.icon.setPixmap(pm)
+        self.clear_btn.setIcon(theme.make_icon("trash", 16))
+        self.wordmark.update()
+        self.set_recent(self._paths, self._times)
+
+    _paths: list = []
+    _times: dict = {}
+
+    def set_recent(self, paths: list[str], times: dict | None = None):
+        self._paths, self._times = list(paths), dict(times or {})
         self.recent.clear()
         paths = [p for p in paths if Path(p).exists()]
+        muted = theme.colors()["muted"]
         for p in paths:
-            it = QListWidgetItem(f"{Path(p).name}    —    {Path(p).parent}")
+            when = relative_time(self._times.get(p))
+            it = QListWidgetItem()
             it.setData(Qt.UserRole, p)
             it.setToolTip(p)
+            it.setIcon(theme.make_icon("file", 18))
             self.recent.addItem(it)
+            lab = QLabel(f"<b>{_esc(Path(p).name)}</b>&nbsp;&nbsp;<span style='color:{muted}'>"
+                         f"{_esc(str(Path(p).parent))}{' · ' + when if when else ''}</span>")
+            lab.setTextFormat(Qt.RichText)
+            lab.setStyleSheet("background: transparent; padding-left: 4px;")
+            lab.setAttribute(Qt.WA_TransparentForMouseEvents)
+            it.setSizeHint(QSize(0, 30))
+            self.recent.setItemWidget(it, lab)
         self.recent_label.setVisible(bool(paths))
         self.clear_btn.setVisible(bool(paths))
         self.recent.setVisible(bool(paths))
@@ -301,6 +411,33 @@ class FindingsTree(QTreeWidget):
         self._collapsed: set[str] = set()
         self.itemCollapsed.connect(lambda it: self._collapsed.add(it.data(0, ROLE_GROUP)))
         self.itemExpanded.connect(lambda it: self._collapsed.discard(it.data(0, ROLE_GROUP)))
+        self._empty = QLabel("Keine Treffer gefunden.\n\nEigenen Begriff unten hinzufügen\noder auf der Seite "
+                             "einen Bereich schwärzen (B).", self.viewport())
+        self._empty.setObjectName("Empty")
+        self._empty.setAlignment(Qt.AlignCenter)
+        self._empty.setWordWrap(True)
+        self._empty.hide()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._empty.setGeometry(self.viewport().rect())
+
+    def current_term(self) -> str | None:
+        it = self.currentItem()
+        return it.data(0, ROLE_TERM) if it is not None else None
+
+    def keyPressEvent(self, e):
+        """Leertaste = an/abwählen, Entf = Begriff entfernen (rückgängig mit Strg+Z)."""
+        it = self.currentItem()
+        if it is not None and e.key() in (Qt.Key_Space, Qt.Key_Delete):
+            term, group = it.data(0, ROLE_TERM), it.data(0, ROLE_GROUP)
+            if e.key() == Qt.Key_Space and (term or group) and it.flags() & Qt.ItemIsUserCheckable:
+                it.setCheckState(0, Qt.Unchecked if it.checkState(0) == Qt.Checked else Qt.Checked)
+                return
+            if e.key() == Qt.Key_Delete and term:
+                QTimer.singleShot(0, lambda: self.termRemove.emit(term))
+                return
+        super().keyPressEvent(e)
 
     def leaveEvent(self, e):
         self.termHovered.emit("")
@@ -310,7 +447,10 @@ class FindingsTree(QTreeWidget):
                  stats: dict[str, tuple[int, list[int]]], contexts: dict[str, str]):
         self.blockSignals(True)
         scroll = self.verticalScrollBar().value()
+        keep = self.current_term()  # Auswahl erhalten -> Tastatursteuerung bleibt an derselben Stelle
         self.clear()
+        self._empty.setVisible(not findings)
+        self._empty.setGeometry(self.viewport().rect())
         buckets: dict[str, list[str]] = {g: [] for g in list(detect.GROUPS) + [MANUAL_GROUP]}
         for term, cat in findings.items():
             buckets[detect.group_of(cat) or MANUAL_GROUP].append(term)
@@ -328,6 +468,11 @@ class FindingsTree(QTreeWidget):
             top.setFont(0, font)
             top.setToolTip(0, GROUP_HINT.get(g, "Von Ihnen hinzugefügte Begriffe"))
             on = groups_on.get(g, True)
+            if not terms:  # leere Kategorie: gedämpft, ohne Aufklapper
+                top.setForeground(0, QColor(theme.colors()["muted"]))
+                top.setText(1, "–")
+                font.setBold(False)
+                top.setFont(0, font)
             if g != MANUAL_GROUP:
                 top.setFlags(top.flags() | Qt.ItemIsUserCheckable)
                 top.setCheckState(0, Qt.Checked if on else Qt.Unchecked)
@@ -354,8 +499,10 @@ class FindingsTree(QTreeWidget):
                 ch.setToolTip(0, tip)
                 ch.setToolTip(1, f"{n} Stelle(n)")
                 if not n:
-                    ch.setForeground(1, QColor("#e03131"))
+                    ch.setForeground(1, QColor(theme.WARN))
                 top.addChild(ch)
+                if t == keep:
+                    self.setCurrentItem(ch)
             top.setExpanded(g not in self._collapsed)
         self.verticalScrollBar().setValue(scroll)
         self.blockSignals(False)
@@ -499,8 +646,12 @@ SHORTCUTS = [
     ("Esc", "Bereichs-Werkzeug beenden"),
     ("O", "Original / geschwärzte Ansicht umschalten"),
     ("Strg+Mausrad, Strg + / Strg −", "Zoomen"),
-    ("Strg+0", "Seitenbreite"),
-    ("Strg+F", "Trefferliste durchsuchen"),
+    ("Strg+0 / Strg+9 / Strg+1", "Seitenbreite / ganze Seite / 100 %"),
+    ("F3 / Umschalt+F3", "Nächste / vorherige geschwärzte Stelle"),
+    ("Strg+F, dann Enter", "Trefferliste durchsuchen, zum Treffer springen"),
+    ("Leertaste / Entf (in der Liste)", "Begriff an-/abwählen / entfernen"),
+    ("Strg+R", "Dokument erneut analysieren"),
+    ("Strg+H", "Zur Startseite"),
     ("Bild ↑ / Bild ↓", "Vorherige / nächste Seite"),
     ("Klick auf Balken", "Stelle schwärzen / nicht schwärzen"),
     ("Rechtsklick auf Balken", "Optionen (Kategorie ändern, entfernen …)"),

@@ -13,7 +13,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QColorDialog, QDialog, QDialogButtonBox, QProgressBar, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSlider,
+    QApplication, QColorDialog, QDialog, QFrame, QDialogButtonBox, QProgressBar, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSlider,
     QSplitter, QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -21,13 +21,17 @@ from . import __version__, detect, engine, pdf, theme, updater
 from .offline import block_network
 from .preview import PageView
 from .widgets import (
-    MANUAL_GROUP, FindingsTree, ProgressBanner, SettingsDialog, StepIndicator, ThumbList, WelcomePage,
+    MANUAL_GROUP, FindingsTree, ProgressBanner, SettingsDialog, StepIndicator, ThumbList, WelcomePage, Wordmark,
     shortcuts_html,
 )
 
 FILTER = ("Dokumente (*.pdf *.docx *.png *.jpg *.jpeg *.tif *.tiff *.bmp);;PDF (*.pdf);;Word (*.docx);;"
           "Scans/Bilder (*.png *.jpg *.jpeg *.tif *.tiff *.bmp)")
 MAX_RECENT = 8
+
+
+def plural(n: int, one: str, many: str) -> str:
+    return one if n == 1 else many
 
 
 def yes_no(parent, title: str, text: str, yes: str = "Ja", no: str = "Nein") -> bool:
@@ -196,6 +200,7 @@ def tool(text: str, tip: str, slot=None, checkable=False, icon: str | None = Non
     b.setToolTip(tip)
     b.setCheckable(checkable)
     if icon:
+        b.setProperty("sw_icon", icon)
         b.setIcon(theme.make_icon(icon, 20))
         b.setIconSize(QSize(20, 20))
         b.setToolButtonStyle(Qt.ToolButtonIconOnly)
@@ -273,6 +278,11 @@ class MainWindow(QMainWindow):
         self.status = self.statusBar()
         self.status.showMessage("Bereit – alle Daten bleiben auf diesem PC.")
         self._shortcuts()
+        try:  # „Wie Windows“: Wechsel des System-Designs live übernehmen
+            QApplication.styleHints().colorSchemeChanged.connect(self._system_scheme_changed)
+        except Exception:
+            pass
+        self.apply_theme()
         self._restore_geometry()
         self._refresh_recent()
         self._update_actions()
@@ -283,17 +293,18 @@ class MainWindow(QMainWindow):
         self.header.setObjectName("Header")
         h = QHBoxLayout(self.header)
         h.setContentsMargins(14, 8, 14, 8)
-        icon = QLabel()
-        icon.setPixmap(theme.app_icon_pixmap(28))
-        name = QLabel("SchwarzWerk")
-        name.setObjectName("AppName")
+        self.header_icon = QLabel()
+        self.header_icon.setPixmap(theme.app_icon_pixmap(30))
+        self.wordmark = Wordmark(20)
         self.steps = StepIndicator()
         self.file_label = QLabel()
         self.file_label.setProperty("muted", True)
         self.home_btn = tool("Startseite", "Zur Startseite – die aktuelle Bearbeitung wird beendet (Strg+H)",
                              self.go_home, icon="home")
         self.home_btn.setEnabled(False)
-        self.open_btn = tool("Öffnen", "Dokument öffnen (Strg+O)", self.open_dialog)
+        self.open_btn = tool("Öffnen", "Dokument öffnen (Strg+O)", self.open_dialog, icon="open")
+        self.theme_btn = tool("Hell/Dunkel", "Zwischen hellem und dunklem Design wechseln", self.toggle_theme,
+                              icon="moon")
         self.settings_btn = tool("Einstellungen", "Einstellungen", self.open_settings, icon="gear")
         self.help_btn = tool("Hilfe", "Tastenkürzel und Hilfe (F1)", self.show_help, icon="help")
         self.upd_btn = tool("Updates", "Nach Updates suchen – es werden keine Dokumentdaten gesendet",
@@ -302,15 +313,15 @@ class MainWindow(QMainWindow):
         self.save_btn.setObjectName("Primary")
         self.save_btn.setToolTip("Geschwärzte Kopie speichern (Strg+S) – das Original bleibt unverändert")
         self.save_btn.clicked.connect(self.save)
-        h.addWidget(icon)
-        h.addWidget(name)
+        h.addWidget(self.header_icon)
+        h.addWidget(self.wordmark)
         h.addSpacing(24)
         h.addWidget(self.steps)
         h.addStretch()
         h.addWidget(self.file_label)
         h.addSpacing(12)
         h.addWidget(self.home_btn)
-        for w in (self.open_btn, self.settings_btn, self.help_btn, self.upd_btn):
+        for w in (self.open_btn, self.theme_btn, self.settings_btn, self.help_btn, self.upd_btn):
             h.addWidget(w)
         h.addSpacing(8)
         h.addWidget(self.save_btn)
@@ -334,9 +345,23 @@ class MainWindow(QMainWindow):
 
         self.undo_btn = tool("Rückgängig", "Rückgängig (Strg+Z)", self.undo, icon="undo")
         self.redo_btn = tool("Wiederholen", "Wiederholen (Strg+Y)", self.redo, icon="redo")
-        self.mode_btn = tool("Original zeigen", "Balken ausblenden und Fundstellen nur markieren (O)",
+        self.red_btn = tool("Geschwärzt", "So wird das Dokument gespeichert (O wechselt)", checkable=True)
+        self.red_btn.setObjectName("SegmentLeft")
+        self.red_btn.setChecked(True)
+        self.mode_btn = tool("Original", "Original zeigen, Fundstellen nur markieren (O wechselt)",
                              self.toggle_view_mode, checkable=True)
-        self.mode_btn.setMinimumWidth(150)
+        self.mode_btn.setObjectName("SegmentRight")
+        from PySide6.QtWidgets import QButtonGroup
+        self._mode_group = QButtonGroup(self)
+        self._mode_group.setExclusive(True)
+        self._mode_group.addButton(self.red_btn)
+        self._mode_group.addButton(self.mode_btn)
+        self.prev_btn = tool("Vorherige Stelle", "Vorherige geschwärzte Stelle (Umschalt+F3)",
+                             lambda: self.goto_box(-1), icon="prev")
+        self.next_btn = tool("Nächste Stelle", "Nächste geschwärzte Stelle (F3)", lambda: self.goto_box(1),
+                             icon="next")
+        self.nav_label = QLabel()
+        self.nav_label.setProperty("muted", True)
         self.area_btn = tool("▭  Bereich schwärzen", "Rechteck mit der Maus ziehen – z. B. Unterschrift, Stempel, "
                              "Foto oder nicht erkannter Text (B, Esc beendet)", self._area_mode, checkable=True)
         self.page_label = QLabel()
@@ -350,7 +375,8 @@ class MainWindow(QMainWindow):
             lambda v: self.view.set_zoom(self.view.zoom_percent_to_factor(v)) if self.zoom_slider.isSliderDown() else None)
         self.zoom_label = QLabel("100 %")
         self.zoom_label.setFixedWidth(48)
-        fit = tool("Seitenbreite", "An Fensterbreite anpassen (Strg+0)", self.view.fit_width)
+        fit = tool("Breite", "An Fensterbreite anpassen (Strg+0)", self.view.fit_width)
+        fit_page = tool("Seite", "Ganze Seite anzeigen (Strg+9)", self.view.fit_page)
 
         self.view_bar = QWidget()
         self.view_bar.setObjectName("ViewBar")
@@ -359,12 +385,21 @@ class MainWindow(QMainWindow):
         for w in (self.undo_btn, self.redo_btn):
             vb.addWidget(w)
         vb.addSpacing(10)
-        vb.addWidget(self.mode_btn)
+        seg = QHBoxLayout()
+        seg.setSpacing(0)
+        seg.addWidget(self.red_btn)
+        seg.addWidget(self.mode_btn)
+        vb.addLayout(seg)
         vb.addWidget(self.area_btn)
+        vb.addSpacing(10)
+        for w in (self.prev_btn, self.nav_label, self.next_btn):
+            vb.addWidget(w)
         vb.addStretch()
         vb.addWidget(self.page_label)
         vb.addSpacing(14)
-        for w in (zoom_out, self.zoom_slider, zoom_in, self.zoom_label, fit):
+        self.zoom_slider.hide()  # schlanker: Zoom über −/+ , Strg+Mausrad und Breite/Seite
+        self.zoom_label.setAlignment(Qt.AlignCenter)
+        for w in (zoom_out, self.zoom_label, zoom_in, fit, fit_page):
             vb.addWidget(w)
 
         self.area_hint = QLabel("  ▭  Bereich schwärzen aktiv: Rechteck mit der Maus aufziehen. "
@@ -373,6 +408,22 @@ class MainWindow(QMainWindow):
         self.area_hint.hide()
         self.banner = ProgressBanner()
         self.banner.cancelRequested.connect(self.cancel_analysis)
+        self.success = QFrame()
+        self.success.setObjectName("SuccessBar")
+        sb = QHBoxLayout(self.success)
+        sb.setContentsMargins(12, 6, 8, 6)
+        self.success_text = QLabel()
+        self.success_text.setTextFormat(Qt.RichText)
+        self.success_text.setWordWrap(True)
+        self._saved_path = ""
+        open_file = tool("Datei öffnen", "Gespeicherte Datei öffnen",
+                         lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(self._saved_path)))
+        open_dir = tool("Ordner öffnen", "Speicherort im Explorer zeigen", lambda: self._show_in_folder(self._saved_path))
+        close_ok = tool("Schließen", "Hinweis schließen", self.success.hide, icon="close")
+        sb.addWidget(self.success_text, 1)
+        for w in (open_file, open_dir, close_ok):
+            sb.addWidget(w)
+        self.success.hide()
 
         center = QWidget()
         cl = QVBoxLayout(center)
@@ -381,6 +432,7 @@ class MainWindow(QMainWindow):
         cl.addWidget(self.view_bar)
         cl.addWidget(self.area_hint)
         cl.addWidget(self.banner)
+        cl.addWidget(self.success)
         cl.addWidget(self.view_stack)
 
         self.thumbs = ThumbList()
@@ -391,6 +443,7 @@ class MainWindow(QMainWindow):
         self.search.setPlaceholderText("Treffer durchsuchen …  (Strg+F)")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._search_changed)
+        self.search.returnPressed.connect(self._search_jump)
         self.tree = FindingsTree()
         self.tree.termToggled.connect(self.set_term)
         self.tree.groupToggled.connect(self.set_group)
@@ -417,14 +470,13 @@ class MainWindow(QMainWindow):
 
         side = QWidget()
         side.setObjectName("SidePanel")
+        side.setMinimumWidth(330)
         sl = QVBoxLayout(side)
         sl.setContentsMargins(10, 10, 10, 10)
         sl.setSpacing(8)
-        hint = QLabel("Haken an der Kategorie = Filter · Haken am Begriff = schwärzen")
-        hint.setProperty("muted", True)
-        hint.setWordWrap(True)
+        self.tree.setToolTip("Haken an der Kategorie = Filter · Haken am Begriff = schwärzen\n"
+                             "Leertaste: an/abwählen · Entf: entfernen · Rechtsklick: Farbe, Kategorie")
         sl.addWidget(self.search)
-        sl.addWidget(hint)
         sl.addWidget(self.tree, 1)
         r1 = QHBoxLayout()
         r1.addWidget(all_btn)
@@ -464,8 +516,13 @@ class MainWindow(QMainWindow):
         act("Ctrl+=", lambda: self.view.zoom(1.15))
         act("Ctrl+-", lambda: self.view.zoom(1 / 1.15))
         act("F1", self.show_help)
-        act("B", lambda: self.doc and self.area_btn.isEnabled() and self.area_btn.toggle())
-        act("O", lambda: self.doc and self.mode_btn.toggle())
+        act("B", lambda: self._plain_key_ok() and self.doc and self.area_btn.isEnabled() and self.area_btn.toggle())
+        act("O", lambda: self._plain_key_ok() and self.doc and self._toggle_mode())
+        act("F3", lambda: self.goto_box(1))
+        act("Shift+F3", lambda: self.goto_box(-1))
+        act("Ctrl+R", lambda: self.path and self.reanalyze())
+        act("Ctrl+1", lambda: self.view.set_zoom(self.view.zoom_percent_to_factor(100)))
+        act("Ctrl+9", self.view.fit_page)
         act("PgDown", lambda: self.view.scroll_to(min(self.view._page + 1, len(self.view.offsets) - 1)))
         act("PgUp", lambda: self.view.scroll_to(max(self.view._page - 1, 0)))
 
@@ -561,11 +618,41 @@ class MainWindow(QMainWindow):
             self.redetect()
 
     def apply_theme(self):
+        """Design anwenden und ALLES Farbabhängige neu zeichnen (Symbole, Logo, Schriftzug, Hinweise)."""
         theme.apply(QApplication.instance(), self.opts["theme"])
         self.view.apply_theme()
-        self.area_hint.setStyleSheet(f"background:{theme.ACCENT}; color:white; padding:5px;")
+        self._style_hints()
+        for b in self.findChildren(QToolButton):
+            name = b.property("sw_icon")
+            if name:
+                b.setIcon(theme.make_icon(name, 20))
+        self.theme_btn.setIcon(theme.make_icon("sun" if theme.is_dark() else "moon", 20))
+        self.theme_btn.setProperty("sw_icon", "sun" if theme.is_dark() else "moon")
+        self.theme_btn.setToolTip("Zu hellem Design wechseln" if theme.is_dark() else "Zu dunklem Design wechseln")
+        self.header_icon.setPixmap(theme.app_icon_pixmap(30))
+        self.setWindowIcon(theme.app_icon())
+        self.wordmark.update()
+        self.welcome.retheme()
+        if self.view.page_pixmaps:
+            self.thumbs.set_pages(self.view.page_pixmaps)
         self.steps.set_step(self._step)
         self.refresh()
+
+    def _style_hints(self):
+        self.area_hint.setStyleSheet(f"background:{theme.ACCENT}; color:white; padding:5px;")
+        self.drop_hint.setStyleSheet(f"border:3px dashed {theme.ACCENT}; border-radius:14px; "
+                                     f"background:{theme.colors()['bg']}e6; color:{theme.ACCENT};"
+                                     "font-size:20pt; font-weight:600;")
+
+    def toggle_theme(self):
+        """Schnellschalter Hell/Dunkel in der Kopfleiste (wird gespeichert)."""
+        self.opts["theme"] = "light" if theme.is_dark() else "dark"
+        self.settings.setValue("theme", self.opts["theme"])
+        self.apply_theme()
+
+    def _system_scheme_changed(self, *_):
+        if self.opts["theme"] == "system":
+            self.apply_theme()
 
     def show_help(self):
         QMessageBox.about(self, "SchwarzWerk – Hilfe",
@@ -696,9 +783,15 @@ class MainWindow(QMainWindow):
         if s is not None:
             self.splitter.restoreState(s)
 
+    def _recent_times(self) -> dict:
+        try:
+            return json.loads(self.settings.value("recent_times", "{}", type=str) or "{}")
+        except ValueError:
+            return {}
+
     def _refresh_recent(self):
         rec = self.settings.value("recent", [], type=list) if self.opts["recent"] else []
-        self.welcome.set_recent(rec)
+        self.welcome.set_recent(rec, self._recent_times())
 
     def _remove_recent(self, path: str):
         rec = [p for p in self.settings.value("recent", [], type=list) if p != path]
@@ -714,8 +807,13 @@ class MainWindow(QMainWindow):
     def _remember(self, path: str):
         if not self.opts["recent"]:
             return
+        from datetime import datetime
         rec = [p for p in self.settings.value("recent", [], type=list) if p != path]
-        self.settings.setValue("recent", [path] + rec[:MAX_RECENT - 1])
+        rec = [path] + rec[:MAX_RECENT - 1]
+        self.settings.setValue("recent", rec)
+        times = {p: t for p, t in self._recent_times().items() if p in rec}
+        times[path] = datetime.now().isoformat(timespec="minutes")
+        self.settings.setValue("recent_times", json.dumps(times))
         self._refresh_recent()
 
     # ================================================================ Drag & Drop
@@ -843,7 +941,7 @@ class MainWindow(QMainWindow):
         self.worker = Analyzer(self.path, self.opts["ner"] and detect.nlp_available(), self.opts["ocr"])
         w = self.worker  # Signale veralteter Analysen (anderes Dokument) ignorieren
         w.progress.connect(lambda i, n, w=w: w is self.worker and self.banner.update_progress(
-            i, n, f"Seite {i} von {n} wird gelesen …"))
+            i, n, f"Seite {i} von {n} gelesen …" if i else "Analyse wird vorbereitet …"))
         w.done.connect(lambda d, f, w=w: w is self.worker and self.show_results(d, f))
         w.failed.connect(lambda m, w=w: w is self.worker and self._analysis_failed(m))
         w.cancelled.connect(lambda w=w: w is self.worker and self._analysis_cancelled())
@@ -1050,6 +1148,31 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(1500, lambda: self.set_highlight(""))
                 return
 
+    def _active_boxes(self) -> list:
+        active = set(self.active_terms())
+        return sorted((b for b in self.boxes_all if b.term in active), key=lambda b: (b.page, b.rect.y0, b.rect.x0))
+
+    def goto_box(self, step: int):
+        """F3 / Umschalt+F3: zur nächsten/vorherigen geschwärzten Stelle (seitenübergreifend)."""
+        boxes = self._active_boxes()
+        if not boxes:
+            self.status.showMessage("Keine geschwärzten Stellen.", 3000)
+            return
+        self._nav = (getattr(self, "_nav", -1) + step) % len(boxes)
+        b = boxes[self._nav]
+        self.view.scroll_to(b.page, b.rect)
+        self.set_highlight(b.term)
+        QTimer.singleShot(1200, lambda: self.set_highlight(""))
+        self.nav_label.setText(f"{self._nav + 1} / {len(boxes)}")
+
+    def _search_jump(self):
+        """Enter im Suchfeld: zum ersten passenden Begriff springen."""
+        q = self.search.text().strip().casefold()
+        for t in sorted(self.findings, key=str.casefold):
+            if q and q in t.casefold():
+                self.jump_to(t)
+                return
+
     def set_highlight(self, term: str):
         if self.view.highlight != term:
             self.view.highlight = term
@@ -1062,8 +1185,16 @@ class MainWindow(QMainWindow):
     # ================================================================ Darstellung
     def toggle_view_mode(self, original: bool):
         self.view.redacted_view = not original
-        self.mode_btn.setText("Geschwärzt zeigen" if original else "Original zeigen")
         self.update_preview()
+
+    def _toggle_mode(self):
+        (self.red_btn if self.mode_btn.isChecked() else self.mode_btn).setChecked(True)
+
+    def _plain_key_ok(self) -> bool:
+        """Ein-Tasten-Kürzel (B, O) nicht auslösen, während in ein Feld oder eine Liste getippt wird."""
+        from PySide6.QtWidgets import QAbstractItemView, QLineEdit
+        w = QApplication.focusWidget()
+        return not isinstance(w, (QLineEdit, QAbstractItemView))
 
     def _area_mode(self, on: bool):
         self.view.set_area_mode(on)
@@ -1135,13 +1266,19 @@ class MainWindow(QMainWindow):
         n_boxes = sum(1 for b in self.boxes_all if b.term in active)
         groups = {detect.group_of(self.findings[t]) or MANUAL_GROUP for t in active}
         missing = [t for t in active if self.doc.analysis and t not in found]
-        txt = (f"<b>{n_boxes if self.doc.analysis else len(active)}</b> Stellen in <b>{len(groups)}</b> "
-               f"Kategorien werden geschwärzt"
-               + (f", dazu <b>{len(self.areas)}</b> Bereich(e)" if self.areas else "") + ".")
+        n = n_boxes if self.doc.analysis else len(active)
+        txt = (f"<b>{n}</b> {plural(n, 'Stelle', 'Stellen')} in <b>{len(groups)}</b> "
+               f"{plural(len(groups), 'Kategorie', 'Kategorien')} {plural(n, 'wird', 'werden')} geschwärzt"
+               + (f", dazu <b>{len(self.areas)}</b> {plural(len(self.areas), 'Bereich', 'Bereiche')}"
+                  if self.areas else "") + ".")
         if missing:
-            txt += (f"<br><span style='color:#e03131'>Nicht gefunden: "
+            txt += (f"<br><span style='color:{theme.WARN}'>Nicht gefunden: "
                     f"{html.escape(', '.join(missing[:4]))}{' …' if len(missing) > 4 else ''}</span>")
         self.summary.setText(txt)
+        total = sum(1 for b in self.boxes_all if b.term in active)
+        self.nav_label.setText(f"{total} {plural(total, 'Stelle', 'Stellen')}" if total else "")
+        self.prev_btn.setEnabled(bool(total))
+        self.next_btn.setEnabled(bool(total))
 
     def _text_preview(self, active: set[str]):
         text = self.doc.text
@@ -1168,7 +1305,9 @@ class MainWindow(QMainWindow):
                 return False
         src = Path(self.path)
         suffix = engine.output_suffix(self.path)
-        default = str(src.with_name(f"{src.stem}_geschwaerzt{suffix}"))
+        last_dir = self.settings.value("last_save_dir", "", type=str)
+        folder = Path(last_dir) if last_dir and Path(last_dir).is_dir() else src.parent
+        default = str(folder / f"{src.stem}_geschwaerzt{suffix}")
         dst, _ = QFileDialog.getSaveFileName(self, "Geschwärzte Kopie speichern", default, f"*{suffix}")
         if not dst:
             return False
@@ -1199,32 +1338,31 @@ class MainWindow(QMainWindow):
                              f"{msg}\n\nIst die Datei vielleicht in einem anderen Programm geöffnet?")
 
     def _saved(self, dst: str, n: int):
+        """Erfolg ohne blockierenden Dialog: Hinweisleiste mit „Datei öffnen“ / „Ordner öffnen“."""
         self.banner.hide()
         self.dirty = False
         self._update_actions()
-        self.status.showMessage(f"Gespeichert: {dst}")
-        box = QMessageBox(self)
-        box.setWindowTitle("Gespeichert")
-        box.setIconPixmap(theme.app_icon_pixmap(48))
-        box.setText(f"<b>{n} Stellen geschwärzt</b> und gespeichert:<br>{html.escape(dst)}")
+        self.settings.setValue("last_save_dir", str(Path(dst).parent))
+        self._saved_path = dst
         extra = self.doc.analysis.cleanup if self.doc and self.doc.analysis and self.doc.is_pdf_like else []
-        legend = "".join(f"<tr><td><span style='background:{c};'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</span></td>"
-                         f"<td>&nbsp;{html.escape(g)}</td></tr>" for g, c in self._legend)
-        box.setText(box.text() + (f"<br><br><b>Legende</b><table>{legend}</table>" if legend else ""))
-        box.setInformativeText(("Zusätzlich bereinigt: " + "; ".join(extra) + ".\n\n" if extra else "")
-                               + "Bitte das Ergebnis vor der Weitergabe kurz prüfen.")
-        open_file = box.addButton("Datei öffnen", QMessageBox.ActionRole)
-        open_dir = box.addButton("Ordner öffnen", QMessageBox.ActionRole)
-        box.addButton("Fertig", QMessageBox.AcceptRole)
-        box.exec()
-        if box.clickedButton() is open_file:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(dst))
-        elif box.clickedButton() is open_dir:
-            if os.name == "nt":
-                subprocess.Popen(["explorer", "/select,", os.path.normpath(dst)])
-            else:
-                QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(dst).parent)))
+        legend = " ".join(f"<span style='background:{c};'>&nbsp;&nbsp;&nbsp;</span>&nbsp;{html.escape(g)}"
+                          for g, c in self._legend)
+        self.success_text.setText(
+            f"<b>✓ {n} {plural(n, 'Stelle', 'Stellen')} geschwärzt</b> – gespeichert als "
+            f"<b>{html.escape(Path(dst).name)}</b>"
+            + (f"<br>{legend}" if legend else "")
+            + (f"<br><span style='color:{theme.colors()['muted']}'>Zusätzlich bereinigt: "
+               f"{html.escape('; '.join(extra))}</span>" if extra else ""))
+        self.success.show()
+        self.status.showMessage(f"Gespeichert: {dst} – bitte vor der Weitergabe kurz prüfen.")
 
+    def _show_in_folder(self, path: str):
+        if not path:
+            return
+        if os.name == "nt":
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        else:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
 
 def main():
     block_network()
