@@ -98,7 +98,7 @@ class PageView(QGraphicsView):
         """Seiten sofort als Platzhalter anlegen; sichtbare Seiten gleich rendern, die übrigen nach und nach.
         So ist auch ein Dokument mit vielen Seiten sofort bedienbar."""
         self.clear_document()
-        self._doc = open_doc(path)
+        self._doc = open_doc(path, in_memory=True)  # Original nicht sperren (Windows)
         self._path = path
         y = 0.0
         for i, page in enumerate(self._doc):

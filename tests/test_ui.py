@@ -301,7 +301,7 @@ def test_large_document_loads_lazily(app, tmp_path, monkeypatch):
     d.save(path)
     opened = []
     real = preview.open_doc
-    monkeypatch.setattr(preview, "open_doc", lambda p: opened.append(p) or real(p))
+    monkeypatch.setattr(preview, "open_doc", lambda p, **k: opened.append(p) or real(p, **k))
     v = preview.PageView()
     v.resize(800, 600)
     v.load(str(path))
@@ -409,3 +409,18 @@ def test_discard_dialog_offers_remember(win, tmp_path, monkeypatch):
     assert win._confirm_discard()
     assert session.load_auto(win.path) is not None
     win._refresh_recent()
+
+
+def test_view_does_not_lock_original(app, tmp_path):
+    """Windows: Während das Dokument angezeigt wird, muss das Original verschiebbar/änderbar bleiben."""
+    import os
+    from schwarzwerk import preview
+    d = fitz.open()
+    d.new_page().insert_text((50, 72), "Test", fontsize=14)
+    path = tmp_path / "offen.pdf"
+    d.save(path)
+    v = preview.PageView()
+    v.load(str(path))
+    os.replace(path, tmp_path / "verschoben.pdf")   # unter Windows scheitert das bei offener Datei
+    assert (tmp_path / "verschoben.pdf").exists()
+    v.clear_document()

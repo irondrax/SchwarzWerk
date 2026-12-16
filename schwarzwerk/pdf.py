@@ -66,14 +66,15 @@ def needs_password(path: str) -> bool:
         return True
 
 
-def open_doc(path: str, password: str | None = None):
+def open_doc(path: str, password: str | None = None, in_memory: bool = False):
     """PDF öffnen; Bilddateien (Scans/Fotos) werden in ein PDF umgewandelt.
-    Geschützte PDFs werden mit dem hinterlegten Passwort entsperrt (sonst PasswordRequired)."""
+    Geschützte PDFs werden mit dem hinterlegten Passwort entsperrt (sonst PasswordRequired).
+    in_memory: Datei in den Arbeitsspeicher lesen – unter Windows bleibt das Original dann nicht gesperrt."""
     if Path(path).suffix.lower() in IMAGE_EXT:
         data = _image_upright(path)
         with (fitz.open(stream=data, filetype="png") if data else fitz.open(path)) as img:
             return fitz.open("pdf", img.convert_to_pdf())
-    doc = fitz.open(path)
+    doc = fitz.open(stream=Path(path).read_bytes(), filetype="pdf") if in_memory else fitz.open(path)
     if doc.needs_pass:
         pw = password if password is not None else PASSWORDS.get(_key(path))
         if not pw or not doc.authenticate(pw):

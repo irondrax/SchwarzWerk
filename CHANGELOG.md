@@ -10,6 +10,9 @@
   - Rückfrage bei ungespeicherter Arbeit: „Geschwärzt speichern / Stand merken / Verwerfen / Abbrechen“.
   - Startseite markiert Dokumente mit gemerktem Stand; Rechtsklick „Gemerkten Stand löschen“.
   - Hinweis: Ein Stand enthält die gefundenen Daten unverschlüsselt.
+- Fehler aus 0.8.2 behoben: Die Ansicht hielt die PDF-Datei unter Windows gesperrt (Original ließ sich nicht
+  verschieben/ändern, und die Word-Vorschaukopie konnte nicht gelöscht werden). Die Ansicht liest das Dokument
+  jetzt in den Arbeitsspeicher.
 
 ## 0.8.2 (Hotfix)
 Fehler
