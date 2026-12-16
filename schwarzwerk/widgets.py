@@ -27,7 +27,7 @@ GROUP_HINT = {
 
 class Wordmark(QWidget):
     """Logo-Schriftzug „SchwarzWerk“: „Schwarz“ schwarz, „Werk“ in Markenrot – in beiden Designs.
-    Im Dunkelmodus bekommt „Schwarz“ eine feine helle Kontur, damit es auf dunklem Grund lesbar bleibt.
+    Im Dunkelmodus bekommen „Schwarz“ und „Werk“ eine feine helle Kontur, damit sie auf dunklem Grund lesbar bleiben.
     Wird als Pfad gemalt (scharf in jeder Größe)."""
 
     def __init__(self, px: int = 20, subtitle: bool = False, align=Qt.AlignLeft, parent=None):
@@ -79,11 +79,12 @@ class Wordmark(QWidget):
         black.addText(x, y, font, "Schwarz")
         red = QPainterPath()
         red.addText(x + fm.horizontalAdvance("Schwarz"), y, font, "Werk")
-        if theme.is_dark():  # helle Kontur unter dem Schwarz -> lesbar auf dunklem Grund
+        if theme.is_dark():  # helle Kontur um „Schwarz“ und „Werk“ -> lesbar auf dunklem Grund
             halo = QColor(255, 255, 255, 235)
             p.setPen(QPen(halo, max(1.6, self.px * 0.09), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             p.setBrush(Qt.NoBrush)
             p.drawPath(black)
+            p.drawPath(red)
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(theme.BRAND_BLACK))
         p.drawPath(black)
