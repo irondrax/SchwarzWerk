@@ -204,10 +204,10 @@ def ocr_page(page, tessdata: str, language: str = "deu", preprocess: bool = True
     return words, dpi, angle
 
 
-def ocr_worker(path: str, pno: int, tessdata: str, language: str, preprocess: bool):
-    """Für Hilfsprozesse: Seite pno eines Dokuments erkennen."""
+def ocr_worker(path: str, pno: int, tessdata: str, language: str, preprocess: bool, password: str | None = None):
+    """Für Hilfsprozesse: Seite pno eines Dokuments erkennen (Passwort wird mitgegeben, da Prozesse getrennt sind)."""
     from .pdf import open_doc
-    with open_doc(path) as doc:
+    with open_doc(path, password) as doc:
         return pno, ocr_page(doc[pno], tessdata, language, preprocess)[0]
 
 

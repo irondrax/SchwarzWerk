@@ -27,6 +27,7 @@ class PageView(QGraphicsView):
     pageChanged = Signal(int, int)            # aktuelle Seite (0-basiert), Anzahl
     zoomChanged = Signal(int)                 # Prozent
     areaModeExited = Signal()
+    pageRendered = Signal(int, object)        # Seite, QPixmap (für die Miniaturen)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -51,8 +52,13 @@ class PageView(QGraphicsView):
         self._edit: tuple | None = None  # (index, "move"/"resize", start_scene_pos, start_rect)
         self._zoom = 1.0
         self._path: str | None = None
+        self._doc = None
         self._items: list = []
         self._rendered: list[float] = []
+        self._sizes: list[tuple[float, float]] = []
+        self._bg_next = 0
+        self._bg_timer = QTimer(self)
+        self._bg_timer.timeout.connect(self._render_background)
         self._sharp_timer = QTimer(self)
         self._sharp_timer.setSingleShot(True)
         self._sharp_timer.timeout.connect(self._refresh_sharp)
@@ -66,14 +72,20 @@ class PageView(QGraphicsView):
 
     # ---------- Dokument ----------
     def clear_document(self):
+        self._bg_timer.stop()
         self.scene().clear()
+        if self._doc is not None:  # Dokument der Ansicht schließen (gibt die Datei frei)
+            self._doc.close()
+            self._doc = None
+        self._path = None
+        self._items, self._rendered, self._sizes = [], [], []
         self.offsets, self.page_pixmaps, self.areas = [], [], []
         self._box_items, self._area_items, self._geom_key = [], [], ()
         self._page = -1
 
-    def _render(self, path: str, pno: int, dpi: float) -> QPixmap:
-        with open_doc(path) as doc:
-            pix = doc[pno].get_pixmap(dpi=dpi, alpha=False)
+    def _render(self, pno: int, dpi: float) -> QPixmap:
+        """Eine Seite rendern – das Dokument bleibt dafür offen (kein erneutes Öffnen/Umwandeln je Seite)."""
+        pix = self._doc[pno].get_pixmap(dpi=dpi, alpha=False)
         img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
         return QPixmap.fromImage(img)
 
@@ -83,51 +95,77 @@ class PageView(QGraphicsView):
         return max(DPI, min(MAX_DPI, DPI * self._zoom * dpr))
 
     def load(self, path: str) -> int:
+        """Seiten sofort als Platzhalter anlegen; sichtbare Seiten gleich rendern, die übrigen nach und nach.
+        So ist auch ein Dokument mit vielen Seiten sofort bedienbar."""
         self.clear_document()
+        self._doc = open_doc(path)
         self._path = path
-        self._items, self._rendered = [], []
         y = 0.0
-        with open_doc(path) as doc:
-            sizes = [(p.rect.width, p.rect.height) for p in doc]
-        # Vorschau-Miniaturen und Grundansicht bei Schreibe-Auflösung; danach wird der sichtbare Bereich scharf nachgerendert
-        for i, (w, h) in enumerate(sizes):
-            pm = self._render(path, i, DPI)
-            self.page_pixmaps.append(pm)
-            shadow = self.scene().addRect(QRectF(2, y + 3, pm.width(), pm.height()),
-                                          QPen(Qt.NoPen), QBrush(QColor(0, 0, 0, 45)))
+        for i, page in enumerate(self._doc):
+            w, h = page.rect.width * SCALE, page.rect.height * SCALE
+            self._sizes.append((w, h))
+            shadow = self.scene().addRect(QRectF(2, y + 3, w, h), QPen(Qt.NoPen), QBrush(QColor(0, 0, 0, 45)))
             shadow.setZValue(-1)
-            item = self.scene().addPixmap(pm)
+            paper = self.scene().addRect(QRectF(0, y, w, h), QPen(Qt.NoPen), QBrush(QColor("white")))
+            paper.setZValue(-0.5)
+            item = self.scene().addPixmap(QPixmap())
             item.setPos(0, y)
             self._items.append(item)
-            self._rendered.append(DPI)
+            self._rendered.append(0)        # 0 = noch nicht gerendert
+            self.page_pixmaps.append(None)
             self.offsets.append(y)
-            y += pm.height() + GAP
+            y += h + GAP
         self.setSceneRect(self.scene().itemsBoundingRect().adjusted(-GAP, -GAP, GAP, GAP))
+        for i in range(min(2, len(self._items))):  # erste Seiten sofort
+            self._render_into(i, DPI)
         self.fit_width()
         QTimer.singleShot(0, self.fit_width)
         QTimer.singleShot(0, self._emit_page)
         QTimer.singleShot(0, self._schedule_sharp)
+        self._bg_next = 0
+        self._bg_timer.start(0)
         return len(self.offsets)
+
+    def _render_into(self, i: int, dpi: float):
+        pm = self._render(i, dpi)
+        self._items[i].setPixmap(pm)
+        self._items[i].setScale(DPI / dpi)
+        self._rendered[i] = dpi
+        if self.page_pixmaps[i] is None:
+            self.page_pixmaps[i] = pm
+            self.pageRendered.emit(i, pm)
+
+    def _render_background(self):
+        """Eine noch fehlende Seite pro Durchlauf rendern (Fenster bleibt bedienbar)."""
+        if self._doc is None:
+            self._bg_timer.stop()
+            return
+        while self._bg_next < len(self._items) and self._rendered[self._bg_next]:
+            self._bg_next += 1
+        if self._bg_next >= len(self._items):
+            self._bg_timer.stop()
+            return
+        self._render_into(self._bg_next, DPI)
+
+    def all_rendered(self) -> bool:
+        return bool(self._items) and all(self._rendered)
 
     def _schedule_sharp(self, *_):
         """Nach kurzer Pause (Zoomen/Scrollen beendet) die sichtbaren Seiten in passender Auflösung rendern."""
         self._sharp_timer.start(120)
 
     def _refresh_sharp(self):
-        if not self._items or not self._path:
+        if not self._items or self._doc is None:
             return
         target = round(self.target_dpi())
         top = self.mapToScene(self.viewport().rect().topLeft()).y() - GAP
         bottom = self.mapToScene(self.viewport().rect().bottomLeft()).y() + GAP
-        for i, item in enumerate(self._items):
+        for i in range(len(self._items)):
             top_i = self.offsets[i]
-            h = item.pixmap().height() * DPI / self._rendered[i]
+            h = self._sizes[i][1]
             if top_i + h < top or top_i > bottom or abs(self._rendered[i] - target) < 2:
                 continue
-            pm = self._render(self._path, i, target)
-            item.setPixmap(pm)
-            item.setScale(DPI / target)
-            self._rendered[i] = target
+            self._render_into(i, target)
 
     # ---------- Overlays ----------
     def _scene_rect(self, page: int, r: fitz.Rect) -> QRectF:
@@ -256,9 +294,7 @@ class PageView(QGraphicsView):
         if not self.offsets or not self._items:
             return
         page = max(0, self._page)
-        item = self._items[page]
-        h = item.pixmap().height() * DPI / self._rendered[page]
-        w = item.pixmap().width() * DPI / self._rendered[page]
+        w, h = self._sizes[page]
         vw, vh = self.viewport().width() - 12, self.viewport().height() - 12
         if w > 0 and h > 0:
             self.set_zoom(min(vw / w, vh / h))

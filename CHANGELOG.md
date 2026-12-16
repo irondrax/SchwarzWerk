@@ -1,5 +1,26 @@
 # Änderungen
 
+## 0.8.2 (Hotfix)
+Fehler
+- **Absturz nach dem Hotfix 0.8.1** („No module named 'schwarzwerk.app'“) behoben: Hotfixes enthalten jetzt alle
+  Programmdateien des Pakets (wenige hundert KB), damit auch der Lader von 0.8.0 alles findet. Ab der nächsten
+  vollständigen Version sucht der Lader fehlende Module zusätzlich im Programm und startet bei einem defekten Hotfix
+  automatisch ohne ihn.
+- Datenschutz: Die ungeschwärzte Ansichtskopie von Word-Dateien wird gelöscht (beim Schließen, bei neuem Dokument,
+  Startseite; alte Reste beim Programmstart).
+- Hinweis „Text unter Unterschrift“ wurde sofort überschrieben – jetzt in der Abschlussmeldung.
+- Schließen während des Speicherns wartet, bis die Datei fertig ist.
+- Speichern ist atomar: Bei einem Fehler bleibt eine vorhandene Zieldatei unverändert.
+
+Neu
+- Passwortgeschützte PDFs: Passwortabfrage beim Öffnen (Passwort nur im Arbeitsspeicher); die geschwärzte Kopie
+  wird ohne Passwort gespeichert.
+
+Leistung
+- Große Dokumente öffnen sofort: Seiten erscheinen als Platzhalter und werden nach und nach gerendert.
+- Die Ansicht öffnet das Dokument nur einmal (bei Fotos wird das Bild nicht mehr je Seite neu umgewandelt).
+- Parallele Texterkennung erst ab 3 Scan-Seiten.
+
 ## 0.8.1 (Hotfix)
 - Schriftzug im Dunkelmodus ohne weißen Rand: „Schwarz“ ist weiß, „Werk“ bleibt #E1394F.
 

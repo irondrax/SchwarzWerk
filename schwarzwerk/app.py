@@ -338,6 +338,7 @@ class MainWindow(QMainWindow):
         self.view.pageChanged.connect(self._page_changed)
         self.view.zoomChanged.connect(self._zoom_changed)
         self.view.areaModeExited.connect(lambda: self.area_btn.setChecked(False))
+        self.view.pageRendered.connect(lambda i, pm: self.thumbs.update_page(i, pm))
         self.textview = QTextBrowser()
         self.view_stack = QStackedWidget()
         self.view_stack.addWidget(self.view)
@@ -733,6 +734,9 @@ class MainWindow(QMainWindow):
         self.status.showMessage("Bereit – alle Daten bleiben auf diesem PC.")
 
     def _reset_document(self):
+        self._discard_doc()
+        if self.path:
+            pdf.forget_password(self.path)
         self.path, self.doc = None, None
         self.findings, self.checked, self.areas, self.boxes_all = {}, {}, [], []
         self.term_colors = {}
@@ -767,10 +771,20 @@ class MainWindow(QMainWindow):
         if not self._force_close and not self._confirm_discard():
             e.ignore()
             return
+        if self.saver and self.saver.isRunning():  # Speichern nicht abwürgen (sonst defekte Datei)
+            self.status.showMessage("Speichern wird abgeschlossen …")
+            QApplication.setOverrideCursor(QCursor(Qt.WaitCursor))
+            try:
+                while self.saver.isRunning():
+                    QApplication.processEvents()
+                    self.saver.wait(50)
+            finally:
+                QApplication.restoreOverrideCursor()
         for w in [self.worker, *self._old_workers]:
             if w and w.isRunning():
                 w.stop = True
                 w.wait(5000)
+        self._discard_doc()
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("splitter", self.splitter.saveState())
         super().closeEvent(e)
@@ -868,6 +882,35 @@ class MainWindow(QMainWindow):
             self.load(urls[0].toLocalFile())
 
     # ================================================================ Laden & Analyse
+    def _ask_password(self, path: str) -> bool:
+        """Passwortgeschützte PDFs: Passwort abfragen (nur im Arbeitsspeicher). False = abgebrochen."""
+        from PySide6.QtWidgets import QInputDialog
+        if not pdf.needs_password(path):
+            return True
+        prompt = f"„{Path(path).name}“ ist passwortgeschützt.\nBitte das Passwort eingeben:"
+        while True:
+            pw, ok = QInputDialog.getText(self, "Passwort erforderlich", prompt, QLineEdit.Password)
+            if not ok:
+                return False
+            pdf.set_password(path, pw)
+            if not pdf.needs_password(path):
+                return True
+            pdf.forget_password(path)
+            prompt = "Das Passwort ist falsch. Bitte erneut versuchen:"
+
+    def _discard_doc(self):
+        """Aktuelles Dokument freigeben: Ansicht schließen, ungeschwärzte Word-Vorschau löschen."""
+        self.view.clear_document()
+        if self.doc is not None and not self.doc.is_pdf_like:
+            engine.discard_view_pdf(self.doc.view_pdf)
+
+    def _on_analysis_done(self, w, doc, findings):
+        if w is not self.worker:  # veraltete Analyse: Ergebnis verwerfen, Word-Vorschau löschen
+            if doc is not None and hasattr(doc, "view_pdf") and not doc.is_pdf_like:
+                engine.discard_view_pdf(doc.view_pdf)
+            return
+        self.show_results(doc, findings)
+
     def open_dialog(self):
         start = str(Path(self.path).parent) if self.path else ""
         path, _ = QFileDialog.getOpenFileName(self, "Dokument öffnen", start, FILTER)
@@ -885,7 +928,12 @@ class MainWindow(QMainWindow):
             return
         if not self._confirm_discard():
             return
+        if h is pdf and not self._ask_password(path):
+            return
         self._stop_worker()
+        self._discard_doc()
+        if self.path and self.path != path:
+            pdf.forget_password(self.path)
         self.path, self.doc = path, None
         self._ctx_cache = (None, {})
         self.findings, self.checked, self.areas, self.boxes_all = {}, {}, [], []
@@ -909,7 +957,7 @@ class MainWindow(QMainWindow):
                 self.view.load(path)
             except Exception as e:  # noqa: BLE001
                 QMessageBox.critical(self, "Datei kann nicht geöffnet werden",
-                                     f"{Path(path).name} ist beschädigt oder verschlüsselt.\n\n{e}")
+                                     f"{Path(path).name} lässt sich nicht öffnen (beschädigt?).\n\n{e}")
                 self.pages.setCurrentWidget(self.welcome)
                 return
             self.view_stack.setCurrentWidget(self.view)
@@ -942,7 +990,7 @@ class MainWindow(QMainWindow):
         w = self.worker  # Signale veralteter Analysen (anderes Dokument) ignorieren
         w.progress.connect(lambda i, n, w=w: w is self.worker and self.banner.update_progress(
             i, n, f"Seite {i} von {n} gelesen …" if i else "Analyse wird vorbereitet …"))
-        w.done.connect(lambda d, f, w=w: w is self.worker and self.show_results(d, f))
+        w.done.connect(lambda d, f, w=w: self._on_analysis_done(w, d, f))
         w.failed.connect(lambda m, w=w: w is self.worker and self._analysis_failed(m))
         w.cancelled.connect(lambda w=w: w is self.worker and self._analysis_cancelled())
         self.worker.finished.connect(self._update_actions)
@@ -996,12 +1044,12 @@ class MainWindow(QMainWindow):
         self.refresh()
         ocr = " · per Texterkennung gelesen" if doc.analysis and doc.analysis.ocr_used and doc.is_pdf_like else ""
         under = self._text_under_signatures(doc)
-        if under:
-            self.status.showMessage(f"Text unter einer Unterschrift (Seite {', '.join(map(str, under))}) – "
-                                    "bitte prüfen oder mit „Bereich schwärzen“ nachmarkieren.", 12000)
+        under_txt = (f" Text unter einer Unterschrift (Seite {', '.join(map(str, under))}) – bitte prüfen."
+                     if under else "")
         blank = [i + 1 for i, p in enumerate(doc.analysis.pages if doc.analysis else []) if p.blank]
         blank_txt = f" Leere Seite(n): {', '.join(map(str, blank))} – dort wird nichts geschwärzt." if blank else ""
-        self.status.showMessage(f"{len(self.findings)} Treffer gefunden{ocr}.{blank_txt} Bitte prüfen und dann speichern.")
+        self.status.showMessage(f"{len(self.findings)} Treffer gefunden{ocr}.{under_txt}{blank_txt} "
+                                "Bitte prüfen und dann speichern.")
         if not doc.text.strip():
             QMessageBox.warning(self, "Kein Text gefunden",
                                 "Im Dokument wurde kein Text erkannt.\n\nTipp: In den Einstellungen "
@@ -1352,7 +1400,9 @@ class MainWindow(QMainWindow):
             f"<b>{html.escape(Path(dst).name)}</b>"
             + (f"<br>{legend}" if legend else "")
             + (f"<br><span style='color:{theme.colors()['muted']}'>Zusätzlich bereinigt: "
-               f"{html.escape('; '.join(extra))}</span>" if extra else ""))
+               f"{html.escape('; '.join(extra))}</span>" if extra else "")
+            + (f"<br><span style='color:{theme.colors()['muted']}'>Hinweis: Die geschwärzte Kopie ist nicht "
+               "mehr passwortgeschützt.</span>" if self.path and pdf._key(self.path) in pdf.PASSWORDS else ""))
         self.success.show()
         self.status.showMessage(f"Gespeichert: {dst} – bitte vor der Weitergabe kurz prüfen.")
 
@@ -1373,6 +1423,7 @@ def main():
     app.setWindowIcon(theme.app_icon())
     theme.apply(app, QSettings("SchwarzWerk", "SchwarzWerk").value("theme", "system", type=str))
     detect.preload()
+    engine.cleanup_stale_temp()
     win = MainWindow()
     win.show()
     if len(sys.argv) > 1:

@@ -346,10 +346,22 @@ class ThumbList(QListWidget):
         self.blockSignals(True)
         self.clear()
         for i, pm in enumerate(pixmaps):
-            it = QListWidgetItem(QIcon(self._framed(pm)), str(i + 1))
+            it = QListWidgetItem(QIcon(self._framed(pm if pm is not None else self._blank())), str(i + 1))
             it.setTextAlignment(Qt.AlignHCenter)
             self.addItem(it)
         self.blockSignals(False)
+
+    def update_page(self, i: int, pm: QPixmap):
+        """Miniatur nachreichen, sobald die Seite gerendert ist."""
+        it = self.item(i)
+        if it is not None and pm is not None:
+            it.setIcon(QIcon(self._framed(pm)))
+
+    @staticmethod
+    def _blank() -> QPixmap:
+        pm = QPixmap(92, 126)
+        pm.fill(QColor("white"))
+        return pm
 
     @staticmethod
     def _framed(pm: QPixmap) -> QPixmap:

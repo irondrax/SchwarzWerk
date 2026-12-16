@@ -288,3 +288,41 @@ def test_progress_starts_without_page_zero(win):
     assert "vorbereitet" in win.banner.label.text() and "Seite 0" not in win.banner.label.text()
     w.wait(30000)
     QApplication.processEvents()
+
+
+def test_large_document_loads_lazily(app, tmp_path, monkeypatch):
+    """Große Dokumente: Ansicht kehrt sofort zurück, Seiten werden nachgeladen; Dokument nur einmal geöffnet."""
+    import time
+    from schwarzwerk import preview
+    d = fitz.open()
+    for i in range(60):
+        d.new_page().insert_text((50, 72), f"Seite {i + 1}", fontsize=14)
+    path = tmp_path / "gross.pdf"
+    d.save(path)
+    opened = []
+    real = preview.open_doc
+    monkeypatch.setattr(preview, "open_doc", lambda p: opened.append(p) or real(p))
+    v = preview.PageView()
+    v.resize(800, 600)
+    v.load(str(path))
+    assert sum(1 for r in v._rendered if r) <= 3          # nur die ersten Seiten sofort
+    t = time.time()
+    while not v.all_rendered() and time.time() - t < 30:
+        app.processEvents()
+    assert v.all_rendered() and all(pm is not None for pm in v.page_pixmaps)
+    assert len(opened) == 1                                # einmal geöffnet, nicht je Seite
+    v.clear_document()
+    assert v._doc is None
+
+
+def test_close_waits_for_running_save(win):
+    from PySide6.QtCore import QThread
+
+    class SlowSave(QThread):
+        def run(self):
+            self.msleep(400)
+    win.saver = SlowSave()
+    win.saver.start()
+    win._force_close = True
+    win.close()
+    assert not win.saver.isRunning()

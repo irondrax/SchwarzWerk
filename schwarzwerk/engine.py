@@ -25,6 +25,35 @@ def output_suffix(path: str) -> str:
     return ".pdf" if ext in pdf.IMAGE_EXT else ext
 
 
+TEMP_PREFIX = "schwarzwerk_"
+
+
+def discard_view_pdf(view_pdf: str | None) -> None:
+    """Die (ungeschwärzte!) Ansichts-Kopie einer Word-Datei samt Temp-Ordner löschen."""
+    if not view_pdf:
+        return
+    import shutil
+    folder = Path(view_pdf).parent
+    if folder.name.startswith(TEMP_PREFIX) and Path(tempfile.gettempdir()) in folder.parents:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def cleanup_stale_temp(max_age_hours: float = 12) -> int:
+    """Reste früherer Sitzungen (z. B. nach Absturz) im Temp-Ordner entfernen. Gibt die Anzahl zurück."""
+    import shutil
+    import time
+    n = 0
+    limit = time.time() - max_age_hours * 3600
+    for d in Path(tempfile.gettempdir()).glob(TEMP_PREFIX + "*"):
+        try:
+            if d.is_dir() and d.stat().st_mtime < limit:
+                shutil.rmtree(d, ignore_errors=True)
+                n += 1
+        except OSError:
+            continue
+    return n
+
+
 def docx_to_pdf(path: str) -> str | None:
     """Word-Datei mit lokal installiertem Microsoft Word in ein temporäres PDF umwandeln (nur Ansicht).
     Ohne Word (oder außerhalb von Windows) -> None."""
@@ -35,7 +64,7 @@ def docx_to_pdf(path: str) -> str | None:
         import win32com.client
     except ImportError:
         return None
-    out = os.path.join(tempfile.mkdtemp(prefix="schwarzwerk_"), Path(path).stem + ".pdf")
+    out = os.path.join(tempfile.mkdtemp(prefix=TEMP_PREFIX), Path(path).stem + ".pdf")
     pythoncom.CoInitialize()
     word = None
     try:

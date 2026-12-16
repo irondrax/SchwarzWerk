@@ -149,3 +149,52 @@ def test_only_github_allowed_during_update():
             socket.getaddrinfo("example.com", 443)
     with pytest.raises(NetworkBlockedError):
         socket.getaddrinfo("api.github.com", 443)
+
+
+def _overlay(tmp_path, files):
+    d = tmp_path / "hotfix" / "schwarzwerk"
+    d.mkdir(parents=True)
+    for name, text in files.items():
+        (d / name).write_text(text)
+    from schwarzwerk import __version__ as base
+    (tmp_path / "hotfix" / "hotfix.json").write_text(json.dumps({"version": "9.9.9", "base": base, "files": {}}))
+    return tmp_path / "hotfix", base
+
+
+def test_partial_hotfix_still_finds_bundled_modules(tmp_path):
+    """Regression 0.8.1: Hotfix mit __init__.py, aber ohne app.py -> 'No module named schwarzwerk.app'.
+    Der Lader sucht fehlende Module jetzt im gebündelten Programm."""
+    hot, base = _overlay(tmp_path, {"__init__.py": f'__version__ = "{base_v()}"\n', "detect.py": "MARKER = 'hf'\n"})
+    code = ("import sys; sys.path.insert(0, %r); import overlay_loader as o; o.activate(['x']);"
+            "import schwarzwerk.detect as d, schwarzwerk.engine as e; print(d.MARKER, e.__name__)") % str(ROOT)
+    run = subprocess.run([sys.executable, "-c", code], env={**__import__("os").environ, "SCHWARZWERK_HOTFIX_DIR": str(hot)},
+                         capture_output=True, text=True)
+    assert run.stdout.split() == ["hf", "schwarzwerk.engine"], run.stderr
+
+
+def test_full_set_works_even_with_old_loader(tmp_path):
+    """Hotfix mit allen Dateien funktioniert auch mit dem Lader aus 0.8.0 (ohne Rückgriff aufs Programm)."""
+    files = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / "schwarzwerk").glob("*.py")}
+    hot, base = _overlay(tmp_path, files)
+    code = ("import sys, importlib.util; sys.path.insert(0, %r); import overlay_loader as o;"
+            "import schwarzwerk;"
+            "[sys.modules.pop(k) for k in list(sys.modules) if k.startswith('schwarzwerk')];"
+            "sys.meta_path.insert(0, o._OverlayFinder(o.Path(%r)));"   # alter Lader: ohne fallback_path
+            "import schwarzwerk.engine as e, schwarzwerk.app as a; print(e.__file__.startswith(%r))"
+            ) % (str(ROOT), str(hot), str(hot))
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert run.stdout.strip() == "True", run.stderr
+
+
+def test_deactivate_falls_back_to_bundled(tmp_path):
+    hot, base = _overlay(tmp_path, {"__init__.py": f'__version__ = "{base_v()}"\n'})
+    code = ("import sys; sys.path.insert(0, %r); import overlay_loader as o; o.activate(['x']);"
+            "o.deactivate(); import schwarzwerk.detect as d; print(d.__file__.startswith(%r))") % (str(ROOT), str(ROOT))
+    run = subprocess.run([sys.executable, "-c", code], env={**__import__("os").environ, "SCHWARZWERK_HOTFIX_DIR": str(hot)},
+                         capture_output=True, text=True)
+    assert run.stdout.strip() == "True", run.stderr
+
+
+def base_v():
+    from schwarzwerk import __version__
+    return __version__

@@ -35,13 +35,51 @@ def ocr_available() -> bool:
     return tessdata_dir() is not None
 
 
-def open_doc(path: str):
-    """PDF öffnen; Bilddateien (Scans/Fotos) werden in ein PDF umgewandelt."""
+# Passwörter geschützter PDFs: nur im Arbeitsspeicher, nie gespeichert
+PASSWORDS: dict[str, str] = {}
+
+
+class PasswordRequired(Exception):
+    """PDF ist passwortgeschützt und das (richtige) Passwort fehlt."""
+
+
+def _key(path: str) -> str:
+    return str(Path(path).resolve())
+
+
+def set_password(path: str, password: str) -> None:
+    PASSWORDS[_key(path)] = password
+
+
+def forget_password(path: str) -> None:
+    PASSWORDS.pop(_key(path), None)
+
+
+def needs_password(path: str) -> bool:
+    """True, wenn das PDF ein Passwort braucht und noch keines (richtig) hinterlegt ist."""
+    if Path(path).suffix.lower() in IMAGE_EXT:
+        return False
+    try:
+        open_doc(path).close()
+        return False
+    except PasswordRequired:
+        return True
+
+
+def open_doc(path: str, password: str | None = None):
+    """PDF öffnen; Bilddateien (Scans/Fotos) werden in ein PDF umgewandelt.
+    Geschützte PDFs werden mit dem hinterlegten Passwort entsperrt (sonst PasswordRequired)."""
     if Path(path).suffix.lower() in IMAGE_EXT:
         data = _image_upright(path)
         with (fitz.open(stream=data, filetype="png") if data else fitz.open(path)) as img:
             return fitz.open("pdf", img.convert_to_pdf())
-    return fitz.open(path)
+    doc = fitz.open(path)
+    if doc.needs_pass:
+        pw = password if password is not None else PASSWORDS.get(_key(path))
+        if not pw or not doc.authenticate(pw):
+            doc.close()
+            raise PasswordRequired(f"{Path(path).name} ist passwortgeschützt.")
+    return doc
 
 
 def _image_upright(path: str) -> bytes | None:
@@ -261,7 +299,15 @@ class Analysis:
                 doc.del_xml_metadata()
             except Exception:
                 pass
-            doc.save(dst, garbage=4, deflate=True, clean=True)
+            # Erst in eine temporäre Datei im Zielordner, dann ersetzen: bei einem Fehler bleibt das Ziel unberührt.
+            # Ergebnis immer ohne Passwortschutz (die Schwärzung ist die Weitergabe-Fassung).
+            tmp = str(dst) + ".sw-tmp"
+            try:
+                doc.save(tmp, garbage=4, deflate=True, clean=True, encryption=fitz.PDF_ENCRYPT_NONE)
+                os.replace(tmp, dst)
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
         return len(boxes)
 
 
@@ -391,7 +437,8 @@ def analyze(path: str, force_ocr: bool = False, progress=None, parallel: bool = 
                     raise AnalysisCancelled()
 
         pool_pages = [p for p in ocr_pages if not doc[p].rotation]
-        if parallel and len(pool_pages) >= 2 and _workers(len(pool_pages)) > 1:
+        # Hilfsprozesse lohnen sich erst ab 3 Scan-Seiten (ihr Start kostet unter Windows spürbar Zeit)
+        if parallel and len(pool_pages) >= 3 and _workers(len(pool_pages)) > 1:
             left = _ocr_parallel(path, pool_pages, td, preprocess, raw, progress, done, total)
             done = total - len(ocr_pages) + (len(pool_pages) - len(left)) + 0
             seq_ocr([p for p in ocr_pages if p not in pool_pages] + left)
@@ -428,7 +475,8 @@ def _ocr_parallel(path, pages, td, preprocess, raw, progress, done, total) -> li
     except Exception:
         return sorted(left)
     try:
-        futs = [ex.submit(ocr_worker, path, p, td, OCR_LANG, preprocess) for p in pages]
+        pw = PASSWORDS.get(_key(path))
+        futs = [ex.submit(ocr_worker, path, p, td, OCR_LANG, preprocess, pw) for p in pages]
         for f in as_completed(futs):
             pno, words = f.result()
             raw[pno] = (words, True)

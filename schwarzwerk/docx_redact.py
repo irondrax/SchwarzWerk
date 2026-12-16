@@ -173,8 +173,20 @@ def redact(src: str, dst: str, terms: list[str], color_of=None) -> int:
     cp = doc.core_properties
     for attr in ("author", "last_modified_by", "title", "subject", "keywords", "comments", "category"):
         setattr(cp, attr, "")
-    doc.save(dst)
+    _save_atomic(doc, dst)
     return count + count_sig
+
+
+def _save_atomic(doc, dst: str) -> None:
+    """Erst temporär im Zielordner speichern, dann ersetzen – bei einem Fehler bleibt das Ziel unberührt."""
+    import os
+    tmp = str(dst) + ".sw-tmp"
+    try:
+        doc.save(tmp)
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 # ---------------------------------------------------------------- Unterschriften (eingefügte Bilder)

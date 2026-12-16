@@ -297,3 +297,66 @@ def test_docx_redaction_colors_only_blocks(tmp_path):
     assert colored and all("█" in t for t in colored)
     plain = "".join(r.text for r in runs if r.font.color is None or r.font.color.type is None)
     assert "wohnt in Berlin" in plain
+
+
+def test_temp_view_copies_are_removed(tmp_path, monkeypatch):
+    """Datenschutz: Word-Ansichtskopien (ungeschwärzt) dürfen nicht im Temp-Ordner liegen bleiben."""
+    import tempfile
+    import time
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    fresh = tmp_path / (engine.TEMP_PREFIX + "neu")
+    fresh.mkdir()
+    (fresh / "kopie.pdf").write_bytes(b"x")
+    engine.discard_view_pdf(str(fresh / "kopie.pdf"))
+    assert not fresh.exists()
+    old = tmp_path / (engine.TEMP_PREFIX + "alt")
+    old.mkdir()
+    past = time.time() - 24 * 3600
+    os.utime(old, (past, past))
+    young = tmp_path / (engine.TEMP_PREFIX + "jung")
+    young.mkdir()
+    assert engine.cleanup_stale_temp() == 1
+    assert not old.exists() and young.exists()
+
+
+def test_password_protected_pdf(tmp_path):
+    from schwarzwerk import pdf
+    src, dst = tmp_path / "geheim.pdf", tmp_path / "out.pdf"
+    d = fitz.open()
+    d.new_page().insert_text((50, 72), "Herr Max Mustermann, Telefon 0171 9876543", fontsize=12)
+    d.save(src, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="geheim", owner_pw="owner")
+    assert pdf.needs_password(str(src))
+    with pytest.raises(pdf.PasswordRequired):
+        pdf.analyze(str(src))
+    pdf.set_password(str(src), "falsch")
+    assert pdf.needs_password(str(src))
+    pdf.set_password(str(src), "geheim")
+    assert not pdf.needs_password(str(src))
+    an = pdf.analyze(str(src))
+    assert "Mustermann" in an.text
+    an.redact(str(dst), ["Max Mustermann"])
+    with fitz.open(dst) as out:
+        assert not out.needs_pass            # Weitergabe-Fassung ohne Passwort
+        assert "Mustermann" not in out[0].get_text()
+    pdf.forget_password(str(src))
+    assert pdf.needs_password(str(src))
+
+
+def test_failed_save_keeps_existing_target(tmp_path, monkeypatch):
+    """Speicherfehler: vorhandene Zieldatei bleibt unverändert, keine halbe Datei."""
+    from schwarzwerk import pdf
+    src, dst = tmp_path / "a.pdf", tmp_path / "b.pdf"
+    d = fitz.open()
+    d.new_page().insert_text((50, 72), "Max Mustermann", fontsize=12)
+    d.save(src)
+    dst.write_bytes(b"ALT")
+    an = pdf.analyze(str(src))
+
+    def boom(self, *a, **k):
+        open(a[0], "wb").write(b"halb")
+        raise OSError("Datenträger voll")
+    monkeypatch.setattr(fitz.Document, "save", boom)
+    with pytest.raises(OSError):
+        an.redact(str(dst), ["Max Mustermann"])
+    assert dst.read_bytes() == b"ALT"
+    assert not list(tmp_path.glob("*.sw-tmp"))
