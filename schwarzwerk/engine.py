@@ -8,6 +8,7 @@ from dataclasses import field
 from pathlib import Path
 
 from . import docx_redact, pdf
+from .session import file_sha256
 
 SUPPORTED = {".pdf": pdf, ".docx": docx_redact, **{e: pdf for e in pdf.IMAGE_EXT}}
 
@@ -65,6 +66,7 @@ def docx_to_pdf(path: str) -> str | None:
     except ImportError:
         return None
     out = os.path.join(tempfile.mkdtemp(prefix=TEMP_PREFIX), Path(path).stem + ".pdf")
+    ok = False
     pythoncom.CoInitialize()
     word = None
     try:
@@ -74,7 +76,8 @@ def docx_to_pdf(path: str) -> str | None:
         doc = word.Documents.Open(str(Path(path).resolve()), ReadOnly=True, AddToRecentFiles=False)
         doc.SaveAs2(out, FileFormat=17)  # wdFormatPDF
         doc.Close(False)
-        return out
+        ok = os.path.isfile(out)
+        return out if ok else None
     except Exception:
         return None
     finally:
@@ -84,6 +87,12 @@ def docx_to_pdf(path: str) -> str | None:
             except Exception:
                 pass
         pythoncom.CoUninitialize()
+        if not ok:
+            discard_view_pdf(out)  # auch nach einem Fehler nichts im Temp-Ordner zurücklassen
+
+
+class DocumentChanged(Exception):
+    """Das Original wurde nach der Analyse verändert: die gefundenen Positionen passen nicht mehr."""
 
 
 @dataclass
@@ -98,9 +107,11 @@ class Document:
         return handler(self.path) is pdf
 
     sig_terms: list = field(default_factory=list)  # Unterschrifts-Kandidaten bei Word-Dateien
+    sha256: str = ""  # Prüfsumme des Originals zum Zeitpunkt der Analyse
 
     def signature_terms(self) -> list[str]:
-        if self.analysis is not None:
+        """Word: immer die Bilder der Datei selbst – nach deren Nummern wird auch geschwärzt."""
+        if self.is_pdf_like and self.analysis is not None:
             return self.analysis.signature_terms()
         return list(self.sig_terms)
 
@@ -108,6 +119,8 @@ class Document:
         return self.analysis.find_boxes(terms) if self.analysis else []
 
     def redact(self, dst: str, terms: list[str], areas=None, color_of=None, area_color: str = "#000000") -> int:
+        if self.sha256 and file_sha256(self.path) != self.sha256:
+            raise DocumentChanged(f"„{Path(self.path).name}“ wurde seit der Analyse verändert.")
         if self.is_pdf_like:
             return self.analysis.redact(dst, terms, areas, color_of, area_color)
         return docx_redact.redact(self.path, dst, terms, color_of)
@@ -116,18 +129,44 @@ class Document:
 def load(path: str, force_ocr: bool = False, progress=None, cached: dict | None = None) -> Document:
     """Dokument lesen. cached = gespeichertes Analyse-Ergebnis (PDF/Scan): dann keine erneute Texterkennung."""
     h = handler(path)
+    sha = file_sha256(path)
     if h is pdf:
         if cached:
             an = pdf.Analysis.from_dict(path, cached)
         else:
             an = pdf.analyze(path, force_ocr, progress)
-        return Document(path, an.text, path, an)
+        return Document(path, an.text, path, an, sha256=sha)
     text = docx_redact.extract_text(path)
-    view = docx_to_pdf(path)
-    an = pdf.analyze(view) if view else None
     import docx as _docx
-    sig = docx_redact.signature_terms(_docx.Document(path))
-    return Document(path, text, view, an, sig_terms=sig)
+    pics = docx_redact.signature_pictures(_docx.Document(path))
+    view = docx_to_pdf(path)
+    try:
+        an = pdf.analyze(view) if view else None
+    except BaseException:
+        discard_view_pdf(view)
+        raise
+    if an is not None and not _same_signatures(an, pics):
+        an.signatures = []  # Zuordnung unklar: lieber kein Balken in der Vorschau als einer an der falschen Stelle
+    return Document(path, text, view, an, sig_terms=[f"{pdf.SIG_PREFIX}{k + 1}" for k in range(len(pics))],
+                    sha256=sha)
+
+
+def _same_signatures(an: pdf.Analysis, pics: list) -> bool:
+    """Gehören die Bilder der Vorschau in gleicher Reihenfolge zu denen der Word-Datei? (Vergleich der Größen)"""
+    if len(an.signatures) != len(pics):
+        return False
+    cm = 72 / 2.54
+    return all(abs(r.width - w * cm) <= 0.15 * w * cm + 3 and abs(r.height - h * cm) <= 0.15 * h * cm + 3
+               for (_p, r), (_part, w, h) in zip(an.signatures, pics))
+
+
+def verify(path: str, terms: list[str]) -> list[tuple[str, str]]:
+    """Kontrolle nach dem Speichern: (Begriff, Fundort) für alles, was in der Datei noch als Text steht.
+    Grenze: Bei Scans wird nur die Textebene geprüft, nicht der Bildinhalt."""
+    terms = [t for t in terms if not t.startswith(pdf.SIG_PREFIX)]
+    if not terms:
+        return []
+    return pdf.leftovers(path, terms) if handler(path) is pdf else docx_redact.leftovers(path, terms)
 
 
 def extract_text(path: str, force_ocr: bool = False) -> str:

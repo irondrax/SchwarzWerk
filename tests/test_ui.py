@@ -424,3 +424,103 @@ def test_view_does_not_lock_original(app, tmp_path):
     os.replace(path, tmp_path / "verschoben.pdf")   # unter Windows scheitert das bei offener Datei
     assert (tmp_path / "verschoben.pdf").exists()
     v.clear_document()
+
+
+# ------------------------------------------------------------------ 0.8.4
+def test_old_state_is_read_again_and_new_findings_are_added(win, app, tmp_path, monkeypatch):
+    """Stand aus 0.8.3 (lückenhafte Wortliste): neu lesen, Haken und Bereiche behalten, Neues kommt aktiv dazu."""
+    import json
+    from schwarzwerk import app as appmod, session
+    from schwarzwerk.app import MainWindow
+    monkeypatch.setenv("SCHWARZWERK_SESSION_DIR", str(tmp_path / "sitzungen"))
+    _edited(win)
+    win.remember_state()
+    f = session.auto_path(win.path)
+    data = json.loads(f.read_text(encoding="utf-8"))
+    data.pop("analysis_version")
+    data["state"]["findings"].pop("10115 Berlin")            # hatte die alte Version übersehen
+    data["analysis"]["pages"][0]["words"] = []
+    f.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(appmod, "yes_no", lambda *a, **k: True)
+    w2 = MainWindow()
+    w2.load(win.path)
+    _wait_worker(w2, app)
+    assert w2.boxes_all and w2.checked["10115 Berlin"] is True
+    assert w2.checked["030 1234567"] is False and len(w2.areas) == 1
+    assert not w2.remembered                                  # Neues ist noch nicht gemerkt
+    w2._force_close = True
+    w2.close()
+
+
+def _save_to(win, monkeypatch, dst):
+    from PySide6.QtWidgets import QFileDialog
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *a, **k: (str(dst), "")))
+    return win.save(wait=True)
+
+
+def test_save_warns_when_term_is_still_readable(win, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    seen = []
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda _p, title, text, *a: seen.append((title, text))))
+    monkeypatch.setattr(engine, "verify", lambda *a: [("030 1234567", "Seite 1")])
+    win.show()
+    assert _save_to(win, monkeypatch, tmp_path / "o.pdf") is False
+    assert seen and seen[0][0] == "Schwärzung unvollständig" and "030 1234567" in seen[0][1]
+    assert win.dirty and not win.success.isVisible()
+
+
+def test_save_asks_when_active_term_has_no_box(win, tmp_path, monkeypatch):
+    from schwarzwerk import app as appmod
+    asked = []
+    monkeypatch.setattr(appmod, "yes_no", lambda _p, title, text, **k: asked.append((title, text)) and False)
+    win.findings["Gibtesnicht"] = "MANUELL"
+    win.checked["Gibtesnicht"] = True
+    assert _save_to(win, monkeypatch, tmp_path / "o.pdf") is False
+    assert asked[0][0] == "Nicht alles gefunden" and "Gibtesnicht" in asked[0][1]
+    assert not (tmp_path / "o.pdf").exists()
+
+
+def test_save_refuses_changed_original(win, tmp_path, monkeypatch):
+    from schwarzwerk import app as appmod
+    asked = []
+    monkeypatch.setattr(appmod, "yes_no", lambda _p, title, text, **k: asked.append(title) and False)
+    d = fitz.open()
+    d.new_page().insert_text((50, 400), TEXT, fontsize=11)
+    d.save(win.path)
+    assert _save_to(win, monkeypatch, tmp_path / "o.pdf") is False
+    QApplication.processEvents()
+    assert asked == ["Dokument verändert"] and not (tmp_path / "o.pdf").exists()
+
+
+def test_restart_later_keeps_unsaved_question(win, monkeypatch):
+    """„Später neu starten“ darf die Rückfrage bei ungespeicherter Arbeit nicht abschalten."""
+    from schwarzwerk import app as appmod
+    monkeypatch.setattr(appmod, "yes_no", lambda *a, **k: False)
+    win._udlg = appmod.UpdateDialog(win, "9.9.9")
+    win._update_ready()
+    assert win._force_close is False
+
+
+def test_clear_recent_forgets_paths_everywhere(win, monkeypatch):
+    from schwarzwerk import app as appmod
+    monkeypatch.setattr(appmod, "yes_no", lambda *a, **k: True)
+    win.opts["recent"] = True
+    win._remember("/geheim/akte.pdf")
+    assert "akte" in win.settings.value("recent_times", "", type=str)
+    win._clear_recent()
+    assert "akte" not in str(win.settings.value("recent_times", "", type=str))
+
+
+def test_missing_ocr_data_is_reported(win, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    seen = []
+    monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda _p, title, *a: seen.append(title)))
+    monkeypatch.setattr(pdf, "tessdata_dir", lambda: None)
+    d = fitz.open()
+    p = d.new_page()
+    p.insert_image(p.rect, pixmap=fitz.Pixmap(fitz.csGRAY, 200, 200, bytes(40000), 0))
+    d.save(tmp_path / "scan.pdf")
+    doc = engine.load(str(tmp_path / "scan.pdf"))
+    assert doc.analysis.unread == [0]
+    win._warn_unread(doc)
+    assert seen == ["Scan nicht gelesen"]

@@ -14,7 +14,6 @@ import pymupdf as fitz
 from .theme import hex_rgb
 
 OCR_LANG = "deu"
-OCR_DPI = 300
 MIN_TEXT_CHARS = 25  # weniger Text auf einer Seite => als Scan behandeln
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
 _EDGE = " \t.,;:!?()[]{}\"'„“”‚‘’«»<>*|"
@@ -71,9 +70,15 @@ def open_doc(path: str, password: str | None = None, in_memory: bool = False):
     Geschützte PDFs werden mit dem hinterlegten Passwort entsperrt (sonst PasswordRequired).
     in_memory: Datei in den Arbeitsspeicher lesen – unter Windows bleibt das Original dann nicht gesperrt."""
     if Path(path).suffix.lower() in IMAGE_EXT:
-        data = _image_upright(path)
-        with (fitz.open(stream=data, filetype="png") if data else fitz.open(path)) as img:
-            return fitz.open("pdf", img.convert_to_pdf())
+        frames = _image_upright(path)
+        if not frames:
+            with fitz.open(path) as img:
+                return fitz.open("pdf", img.convert_to_pdf())
+        doc = fitz.open()
+        for data in frames:  # mehrseitige TIFFs: jede Seite
+            with fitz.open(stream=data, filetype="png") as img, fitz.open("pdf", img.convert_to_pdf()) as part:
+                doc.insert_pdf(part)
+        return fitz.open("pdf", doc.tobytes())
     doc = fitz.open(stream=Path(path).read_bytes(), filetype="pdf") if in_memory else fitz.open(path)
     if doc.needs_pass:
         pw = password if password is not None else PASSWORDS.get(_key(path))
@@ -83,39 +88,59 @@ def open_doc(path: str, password: str | None = None, in_memory: bool = False):
     return doc
 
 
-def _image_upright(path: str) -> bytes | None:
-    """Handy-Fotos: EXIF-Drehung anwenden (sonst liegt die Seite quer und die OCR scheitert)."""
+def _image_upright(path: str) -> list[bytes] | None:
+    """Handy-Fotos: EXIF-Drehung anwenden (sonst liegt die Seite quer und die OCR scheitert).
+    Liefert ein PNG je Bildseite oder None, wenn keine Drehung nötig ist."""
     try:
         from PySide6.QtCore import QBuffer, QIODevice
         from PySide6.QtGui import QImageReader
     except ImportError:
         return None
-    r = QImageReader(path)
-    r.setAutoTransform(True)
-    if r.transformation().value == 0:  # keine Drehung nötig
+
+    def reader(i: int):
+        r = QImageReader(path)  # je Seite neu: nach einem Sprung ist die Drehung sonst nicht verlässlich lesbar
+        r.setAutoTransform(True)
+        return r if i == 0 or r.jumpToImage(i) else None
+
+    readers = [reader(i) for i in range(max(1, QImageReader(path).imageCount()))]
+    if None in readers or all(r.transformation().value == 0 for r in readers):
         return None
-    img = r.read()
-    if img.isNull():
-        return None
-    buf = QBuffer()
-    buf.open(QIODevice.WriteOnly)
-    img.save(buf, "PNG")
-    return bytes(buf.data())
+    out = []
+    for r in readers:
+        img = r.read()
+        if img.isNull():
+            return None
+        buf = QBuffer()
+        buf.open(QIODevice.WriteOnly)
+        img.save(buf, "PNG")
+        out.append(bytes(buf.data()))
+    return out
 
 
 def _needs_ocr(page) -> bool:
     """Scan-Seite? Wenig Text, oder ein großes Bild mit nur wenig echtem Text darüber
     (z. B. gedruckte Kopfzeile + eingescannter Inhalt)."""
-    if not page.get_images():
-        return False
     n = len(page.get_text().strip())
+    if not page.get_images():
+        return n < MIN_TEXT_CHARS and _many_paths(page)
     if n < MIN_TEXT_CHARS:
         return True
     area = abs(page.rect)
     covered = 0.0
     for info in page.get_image_info():
-        covered += abs(fitz.Rect(info["bbox"]) & page.rect)
+        covered += abs(fitz.Rect(info["bbox"]) * page.rotation_matrix & page.rect)
     return area > 0 and covered / area > 0.6 and n < 300
+
+
+def _many_paths(page, minimum: int = 10) -> bool:
+    """Viele kleine Zeichenelemente ohne Text: Schrift, die als Kurven gespeichert ist."""
+    n = 0
+    for kind, box in page.get_bboxlog():
+        if kind in ("fill-path", "stroke-path") and 0.5 < box[3] - box[1] < 60 and box[2] - box[0] < 400:
+            n += 1
+            if n >= minimum:
+                return True
+    return False
 
 
 def norm(word: str) -> str:
@@ -130,6 +155,7 @@ class Word:
     line: tuple  # (block, line) – für zeilenweise Boxen
     cont: int = -1  # Index des Wortteils in der nächsten Zeile (Silbentrennung "Muster-" + "mann")
     is_cont: bool = False
+    colored: bool = False  # farbig gedruckt (nur Scans)
 
 
 @dataclass
@@ -138,6 +164,7 @@ class PageInfo:
     text: str
     ocr: bool
     blank: bool = False
+    vector: bool = False  # Schrift als Kurven: Seite wird beim Schwärzen in ein Bild umgewandelt
 
 
 @dataclass
@@ -146,6 +173,22 @@ class Box:
     rect: fitz.Rect
     term: str
     color: str = "#000000"
+
+
+_SPLIT = re.compile(r"\W+")
+
+
+def _contains(word: str, tok: str) -> bool:
+    return re.search(r"(?<!\w)" + re.escape(tok) + r"(?!\w)", word) is not None
+
+
+def _ends(word: str, tok: str) -> bool:
+    """Wort endet mit tok, davor steht eine Wortgrenze („name:lukas“ – „lukas“)."""
+    return word == tok or (word.endswith(tok) and _SPLIT.fullmatch(word[-len(tok) - 1]) is not None)
+
+
+def _starts(word: str, tok: str) -> bool:
+    return word == tok or (word.startswith(tok) and _SPLIT.fullmatch(word[len(tok)]) is not None)
 
 
 SIG_MIN_W, SIG_MIN_H = 30.0, 6.0      # Punkte
@@ -177,7 +220,7 @@ def signature_rects(page, words: list, is_scan: bool, dpi: int = 150) -> list:
     rects = []
     try:
         for info in page.get_image_info():
-            r = fitz.Rect(info["bbox"]) & page.rect
+            r = fitz.Rect(info["bbox"]) * page.rotation_matrix & page.rect  # wie angezeigt (gedrehte Seiten)
             if not r.is_empty and _sig_shape_ok(r.width, r.height, pw, ph, aspect=1.3):
                 rects.append(r)
     except Exception:
@@ -200,9 +243,15 @@ def signature_rects(page, words: list, is_scan: bool, dpi: int = 150) -> list:
         for x0, y0, x1, y1, n in comps:
             area = max(1, (x1 - x0) * (y1 - y0))
             r = fitz.Rect(x0, y0, x1, y1) * (72.0 / dpi)
-            if _sig_shape_ok(r.width, r.height, pw, ph) and 0.03 <= n / area <= 0.5:
+            if _sig_shape_ok(r.width, r.height, pw, ph) and 0.03 <= n / area <= 0.5 and not _is_printed(r, words):
                 rects.append(r)
     return _dedupe(sorted(rects, key=lambda r: (r.y0, r.x0)))
+
+
+def _is_printed(r, words: list) -> bool:
+    """Farbig gedruckter Text (z. B. blaue Schrift) ist keine Unterschrift."""
+    parts = [w.rect & r for w in words if w.colored and w.rect.intersects(r)]
+    return sum(p.get_area() for p in parts) > 0.5 * r.get_area()
 
 
 SIG_PREFIX = "Unterschrift "
@@ -217,6 +266,7 @@ class Analysis:
     signatures: list[tuple[int, fitz.Rect]] = field(default_factory=list)  # Kandidaten: (Seite, Rechteck)
 
     sizes: list[tuple[float, float]] = field(default_factory=list)
+    unread: list[int] = field(default_factory=list)  # Scan-Seiten, die mangels OCR-Sprachdaten nicht gelesen wurden
 
     def signature_terms(self) -> list[str]:
         return [f"{SIG_PREFIX}{k + 1}" for k in range(len(self.signatures))]
@@ -226,11 +276,12 @@ class Analysis:
         def r(x):
             return [round(v, 3) for v in (x.x0, x.y0, x.x1, x.y1)]
         return {
-            "pages": [{"text": p.text, "ocr": p.ocr, "blank": p.blank,
+            "pages": [{"text": p.text, "ocr": p.ocr, "blank": p.blank, "vector": p.vector,
                        "words": [[*r(w.rect), w.text, w.key, list(w.line), w.cont, w.is_cont] for w in p.words]}
                       for p in self.pages],
             "sizes": [list(s) for s in self.sizes],
             "signatures": [[pno, *r(rect)] for pno, rect in self.signatures],
+            "unread": list(self.unread),
         }
 
     @classmethod
@@ -239,9 +290,11 @@ class Analysis:
         for p in data.get("pages", []):
             words = [Word(fitz.Rect(w[0], w[1], w[2], w[3]), w[4], w[5], tuple(w[6]), w[7], w[8])
                      for w in p.get("words", [])]
-            an.pages.append(PageInfo(words, p.get("text", ""), bool(p.get("ocr")), bool(p.get("blank"))))
+            an.pages.append(PageInfo(words, p.get("text", ""), bool(p.get("ocr")), bool(p.get("blank")),
+                                     bool(p.get("vector"))))
         an.sizes = [tuple(s) for s in data.get("sizes", [])]
         an.signatures = [(int(s[0]), fitz.Rect(s[1], s[2], s[3], s[4])) for s in data.get("signatures", [])]
+        an.unread = [int(p) for p in data.get("unread", [])]
         return an
 
     @property
@@ -254,31 +307,42 @@ class Analysis:
 
     # ---------- Fundstellen ----------
     def find_boxes(self, terms: list[str], color_of=None) -> list[Box]:
-        """Nur vollständige Wörter/Wortfolgen – niemals Buchstaben mitten in einem Wort."""
+        """Nur vollständige Wörter/Wortfolgen – niemals Buchstaben mitten in einem Wort.
+        Ohne Leerzeichen Angehängtes („Name:Lukas Brenner“, „Tel:0171/123456“) zählt als Wortgrenze;
+        geschwärzt wird dann das ganze zusammengeschriebene Wort."""
         boxes: list[Box] = []
         terms = sorted({t.strip() for t in terms if t.strip()}, key=len, reverse=True)
-        tok_terms = [(t, [k for k in (norm(x) for x in t.split()) if k]) for t in terms]
+        # Einzelne Satzzeichen („Müller & Söhne“) stehen nicht in der Wortliste und zählen nicht mit
+        tok_terms = [(t, [k for k in (norm(x) for x in t.split()) if any(c.isalnum() for c in k)]) for t in terms]
         for pno, page in enumerate(self.pages):
             seq = [i for i, w in enumerate(page.words) if not w.is_cont]  # Trennungs-Reste überspringen
             keys = [page.words[i].key for i in seq]
-            index: dict[str, list[int]] = {}
+            index: dict[str, list[int]] = {}   # ganzes Wort -> Positionen
+            parts: dict[str, list[int]] = {}   # Teil eines zusammengeschriebenen Worts -> Positionen
             for pos, k in enumerate(keys):
                 index.setdefault(k, []).append(pos)
+                sub = _SPLIT.split(k)
+                if len(sub) > 1:
+                    for x in {x for x in sub if x}:
+                        parts.setdefault(x, []).append(pos)
             used: set[int] = set()
             for term, toks in tok_terms:
                 if not toks:
                     continue
                 n = len(toks)
                 hits: list[list[int]] = []
-                for pos in index.get(toks[0], ()):
-                    if keys[pos:pos + n] == toks and not used.intersection(range(pos, pos + n)):
+                first = [x for x in _SPLIT.split(toks[0]) if x]
+                for pos in sorted({*index.get(toks[0], ()), *(parts.get(first[0], ()) if first else ())}):
+                    span = keys[pos:pos + n]
+                    if len(span) < n:
+                        continue
+                    if n == 1:
+                        ok = span == toks or (len(toks[0]) >= 3 and _contains(span[0], toks[0]))
+                    else:
+                        ok = (span[1:-1] == toks[1:-1] and _ends(span[0], toks[0]) and _starts(span[-1], toks[-1]))
+                    # Teilweise Überlappung mit einem anderen Treffer ist erlaubt, sonst bliebe ein Rest stehen
+                    if ok and not used.issuperset(range(pos, pos + n)):
                         hits.append(list(range(pos, pos + n)))
-                # Wort enthält den Begriff an Wortgrenzen (z. B. "Tel:0171/123456" oder "max@x.de,")
-                if n == 1 and len(toks[0]) >= 5:
-                    pat = re.compile(r"(?<!\w)" + re.escape(toks[0]) + r"(?!\w)")
-                    for pos, k in enumerate(keys):
-                        if pos not in used and k != toks[0] and toks[0] in k and pat.search(k):
-                            hits.append([pos])
                 for h in hits:
                     used.update(h)
                     idx = []
@@ -312,13 +376,30 @@ class Analysis:
         boxes = self.find_boxes(terms, color_of)
         for pno, rect in areas or []:
             boxes.append(Box(pno, fitz.Rect(rect), "Bereich", area_color))
+        area_pages: dict[int, list] = {}
+        for pno, rect in areas or []:
+            area_pages.setdefault(pno, []).append(fitz.Rect(rect))
         with open_doc(self.path) as doc:
+            flat = []
+            for pno in sorted({b.page for b in boxes}):
+                # Kurven (Schrift als Zeichnung, digitale Unterschrift) lassen sich nicht teilweise löschen und lägen
+                # sonst unter dem Balken weiter im PDF: Seite vorher in ein Bild umwandeln
+                if self.pages[pno].vector if pno < len(self.pages) else False:
+                    flat.append(pno)
+                elif pno in area_pages and _curves_cut(doc[pno], area_pages[pno]):
+                    flat.append(pno)
+            for pno in flat:
+                _flatten(doc, pno)
             for b in boxes:
-                doc[b.page].add_redact_annot(b.rect, fill=hex_rgb(b.color))
+                page = doc[b.page]
+                # Balken liegen in Anzeige-Koordinaten; die Schwärzung erwartet sie ohne Seitendrehung
+                page.add_redact_annot(b.rect * page.derotation_matrix, fill=hex_rgb(b.color))
             for page in doc:
                 # Text darunter wird gelöscht, Bildpixel werden überschrieben (wichtig bei Scans)
                 page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
             self.cleanup = clean_hidden(doc, terms)
+            if flat:
+                self.cleanup.append(f"In ein Bild umgewandelte Seite(n): {', '.join(str(p + 1) for p in flat)}")
             doc.set_metadata({})
             try:
                 doc.del_xml_metadata()
@@ -334,6 +415,28 @@ class Analysis:
                 if os.path.exists(tmp):
                     os.remove(tmp)
         return len(boxes)
+
+
+def _curves_cut(page, rects: list) -> bool:
+    """Ragt gezeichneter Inhalt (Kurven, Freihandlinien) nur teilweise in einen der Bereiche?"""
+    rects = [r * page.derotation_matrix for r in rects]
+    for g in page.get_drawings():
+        free = any(it[0] == "c" for it in g["items"]) or sum(it[0] == "l" for it in g["items"]) > 4
+        box = fitz.Rect(g["rect"])
+        box = fitz.Rect(box.x0 - 0.1, box.y0 - 0.1, box.x1 + 0.1, box.y1 + 0.1)  # auch exakt waagrechte Linien
+        if free and any(r.intersects(box) and not r.contains(box) for r in rects):
+            return True
+    return False
+
+
+def _flatten(doc, pno: int, dpi: int = 300) -> None:
+    """Seite durch ihr Bild ersetzen (gleiche Größe, wie angezeigt, ohne Drehung)."""
+    page = doc[pno]
+    w, h = page.rect.width, page.rect.height
+    pix = page.get_pixmap(dpi=dpi, alpha=False)
+    new = doc.new_page(pno=pno, width=w, height=h)  # rückt die alte Seite um eins nach hinten
+    new.insert_image(new.rect, pixmap=pix)
+    doc.delete_page(pno + 1)
 
 
 def clean_hidden(doc, terms: list[str]) -> list[str]:
@@ -374,19 +477,65 @@ def clean_hidden(doc, terms: list[str]) -> list[str]:
     return [f"{k}: {v}" for k, v in done.items()]
 
 
+def leftovers(path: str, terms: list[str]) -> list[tuple[str, str]]:
+    """Kontrolle einer gespeicherten PDF: (Begriff, Fundort) für Begriffe, die noch im Text stehen. Sucht bewusst
+    großzügiger als die Schwärzung selbst (Leerzeichen und Trennstriche am Zeilenende sind egal)."""
+    pats = []
+    for t in {t.strip() for t in terms if t.strip()}:
+        words = [re.escape(w) for w in t.split()]
+        pats.append((t, re.compile(r"(?<!\w)" + r"\s*".join(words) + r"(?!\w)", re.IGNORECASE)))
+    found: dict[str, str] = {}
+
+    def check(text, where):
+        if text:
+            for t, pat in pats:
+                if t not in found and pat.search(text):
+                    found[t] = where
+
+    with fitz.open(path) as doc:
+        for page in doc:
+            where = f"Seite {page.number + 1}"
+            text = page.get_text()
+            check(text, where)
+            check(dehyphenate(text), where)
+            for link in page.get_links():
+                check(link.get("uri", ""), f"Link auf Seite {page.number + 1}")
+            for w in page.widgets() or []:
+                check(str(w.field_value or ""), f"Formularfeld auf Seite {page.number + 1}")
+        for e in doc.get_toc():
+            check(e[1], "Lesezeichen")
+        for v in (doc.metadata or {}).values():
+            check(str(v or ""), "Dateieigenschaften")
+    return sorted(found.items())
+
+
 class AnalysisCancelled(Exception):
     """Vom Benutzer abgebrochen."""
 
 
-def _make_words(raw) -> list[Word]:
+_SINGLE = re.compile(r"\d[.,;:)]?|[A-ZÄÖÜ]\.")
+
+
+def _make_words(raw, is_ocr: bool = True) -> list[Word]:
+    """Wortliste einer Seite. Der Rauschfilter gilt nur für gescannte Seiten – echter Text wird vollständig
+    übernommen (auch „4“, „M.“ und sehr kleine Schrift)."""
+    from .ocr import COLOR_BLOCK
+    raw = [(*r[:5], r[5] % COLOR_BLOCK, r[6], r[5] >= COLOR_BLOCK) for r in raw]
+    solid: set[tuple] = set()  # OCR-Zeilen mit mindestens einem richtigen Wort
+    if is_ocr:
+        solid = {(r[5], r[6]) for r in raw if sum(c.isalnum() for c in r[4]) >= 3 and r[3] - r[1] >= 4}
     words = []
-    for x0, y0, x1, y1, txt, blk, ln, *_ in raw:
+    for x0, y0, x1, y1, txt, blk, ln, colored in raw:
         k = norm(txt)
-        # Rauschfilter: Fetzen ohne echte Zeichen oder winzig verworfen
-        if sum(c.isalnum() for c in txt) < 2 or (y1 - y0) < 4:
+        chars = sum(c.isalnum() for c in txt)
+        if not k or not chars:
             continue
-        if k:
-            words.append(Word(fitz.Rect(x0, y0, x1, y1), txt, k, (blk, ln)))
+        if is_ocr and (y1 - y0) < 4:
+            continue
+        # einzelne Zeichen aus der OCR nur als Hausnummer („4“) oder Initiale („M.“) neben richtigem Text
+        if is_ocr and chars < 2 and not ((blk, ln) in solid and _SINGLE.fullmatch(txt)):
+            continue
+        words.append(Word(fitz.Rect(x0, y0, x1, y1), txt, k, (blk, ln), colored=colored))
     # Silbentrennung am Zeilenende: "Muster-" + "mann" -> "Mustermann"
     for i in range(len(words) - 1):
         w, nx = words[i], words[i + 1]
@@ -419,6 +568,18 @@ def dehyphenate(text: str) -> str:
     return _HYPHEN.sub(r"\1\2", text)
 
 
+PARALLEL_FROM = 2  # gemessen: 2 Seiten 9 s -> 5,6 s
+
+
+def _native_words(page) -> list:
+    """Wörter der Textebene in Anzeige-Koordinaten (bei gedrehten Seiten umgerechnet, Lesereihenfolge bleibt)."""
+    raw = page.get_text("words", sort=True)
+    if not page.rotation:
+        return raw
+    m = page.rotation_matrix
+    return [(*(fitz.Rect(w[:4]) * m), *w[4:]) for w in raw]
+
+
 def _workers(n_pages: int) -> int:
     return max(1, min(n_pages, (os.cpu_count() or 2) - 1, 6))
 
@@ -432,18 +593,24 @@ def analyze(path: str, force_ocr: bool = False, progress=None, parallel: bool = 
     raw: dict[int, tuple[list, bool]] = {}
     blank_pages: set[int] = set()
     ocr_pages: list[int] = []
+    vector_pages: set[int] = set()
     with open_doc(path) as doc:
         total = len(doc)
         for page in doc:
             an.sizes.append((page.rect.width, page.rect.height))
-            if td and (force_ocr or _needs_ocr(page)):
+            scan = _needs_ocr(page)
+            if scan and not td:
+                an.unread.append(page.number)
+            if td and (force_ocr or scan):
+                if scan and not page.get_images():
+                    vector_pages.add(page.number)
                 if ocr.page_is_blank(page):  # leer: keine OCR, sonst würde Papierrauschen gelesen
                     raw[page.number] = ([], False)
                     blank_pages.add(page.number)
                     continue
                 ocr_pages.append(page.number)
             else:
-                raw[page.number] = (page.get_text("words", sort=True), False)
+                raw[page.number] = (_native_words(page), False)
         done = len(raw)
         if progress and progress(done, total) is False:
             raise AnalysisCancelled()
@@ -451,29 +618,24 @@ def analyze(path: str, force_ocr: bool = False, progress=None, parallel: bool = 
         def seq_ocr(pages):
             nonlocal done
             for pno in pages:
-                page = doc[pno]
-                if page.rotation:  # gedrehte Seiten: bewährter Weg ohne eigene Aufbereitung
-                    tp = page.get_textpage_ocr(language=OCR_LANG, dpi=OCR_DPI, full=True, tessdata=td)
-                    raw[pno] = (page.get_text("words", textpage=tp, sort=True), True)
-                else:
-                    raw[pno] = (ocr.ocr_page(page, td, OCR_LANG, preprocess)[0], True)
+                raw[pno] = (ocr.ocr_page(doc[pno], td, OCR_LANG, preprocess)[0], True)
                 done += 1
                 if progress and progress(done, total) is False:
                     raise AnalysisCancelled()
 
-        pool_pages = [p for p in ocr_pages if not doc[p].rotation]
-        # Hilfsprozesse lohnen sich erst ab 3 Scan-Seiten (ihr Start kostet unter Windows spürbar Zeit)
-        if parallel and len(pool_pages) >= 3 and _workers(len(pool_pages)) > 1:
-            left = _ocr_parallel(path, pool_pages, td, preprocess, raw, progress, done, total)
-            done = total - len(ocr_pages) + (len(pool_pages) - len(left)) + 0
-            seq_ocr([p for p in ocr_pages if p not in pool_pages] + left)
+        # Hilfsprozesse lohnen sich erst ab PARALLEL_FROM Scan-Seiten (ihr Start kostet unter Windows spürbar Zeit)
+        if parallel and len(ocr_pages) >= PARALLEL_FROM and _workers(len(ocr_pages)) > 1:
+            left = _ocr_parallel(path, ocr_pages, td, preprocess, raw, progress, done, total)
+            done = total - len(left)
+            seq_ocr(left)
         else:
             seq_ocr(ocr_pages)
 
     for pno in range(total):
         words_raw, used_ocr = raw[pno]
-        words = _make_words(words_raw)
-        an.pages.append(PageInfo(words, dehyphenate(_words_text(words)), used_ocr, pno in blank_pages))
+        words = _make_words(words_raw, used_ocr)
+        an.pages.append(PageInfo(words, dehyphenate(_words_text(words)), used_ocr, pno in blank_pages,
+                                 pno in vector_pages))
     # Unterschriften: Kandidaten je Seite (Bilder und Tintenflecken auf Scans, kein Text)
     with open_doc(path) as doc:
         for pno, info in enumerate(an.pages):

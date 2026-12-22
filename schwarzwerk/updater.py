@@ -94,6 +94,9 @@ def check() -> UpdateInfo | None:
     tag = data.get("tag_name", "")
     assets = {a["name"]: a["browser_download_url"] for a in data.get("assets", [])}
     if ASSET not in assets:
+        # Vollständige Version ohne Hotfix-Paket: nur hinweisen, sonst hieße es fälschlich „neueste Version“
+        if _ver(tag) > _ver(overlay_loader.CURRENT or __version__):
+            return UpdateInfo(tag.lstrip("vV"), data.get("body") or "", None, None, manual=True)
         return None
     manifest = _read_hotfix(_download(assets[ASSET], timeout=30))
     current = overlay_loader.CURRENT or __version__

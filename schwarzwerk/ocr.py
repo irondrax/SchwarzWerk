@@ -158,13 +158,106 @@ def _render_rgb(page, dpi: int) -> np.ndarray:
     return a[:, :pix.width * 3].reshape(pix.height, pix.width, 3).copy()
 
 
+COLOR_BLOCK = 100_000  # Blocknummern ab hier: farbig gedruckte Wörter (blaue Schrift)
+
+
+def _recognize(img: np.ndarray, dpi: int, language: str, tessdata: str) -> list:
+    """Graustufenbild erkennen: (x0, y0, x1, y1, Text, Block, Zeile) in Pixeln."""
+    h, w = img.shape
+    gray = fitz.Pixmap(fitz.csGRAY, w, h, img.tobytes(), 0)
+    clean = fitz.Pixmap(fitz.csRGB, gray)  # MuPDF-OCR liefert bei Graustufen-Pixmaps keinen Text
+    clean.set_dpi(dpi, dpi)
+    with fitz.open("pdf", clean.pdfocr_tobytes(language=language, tessdata=tessdata)) as od:
+        opage = od[0]
+        sx, sy = w / opage.rect.width, h / opage.rect.height  # Punkte -> Pixel
+        return [(r[0] * sx, r[1] * sy, r[2] * sx, r[3] * sy, r[4], r[5], r[6])
+                for r in opage.get_text("words", sort=True)]
+
+
+def _read_colored(lum, colored, angle, dpi, language, tessdata) -> list:
+    """Zweiter Durchgang nur für farbige Tinte: blau gedruckter Text ginge sonst verloren, weil farbige Tinte
+    (Unterschriften) vor der eigentlichen Erkennung entfernt wird. Nur der betroffene Ausschnitt wird gelesen."""
+    mask = colored & (lum < 190)  # ohne Textmarker und getöntes Papier
+    if not 0.0002 * mask.size < mask.sum() < 0.3 * mask.size:
+        return []
+    img = np.where(mask, lum, 255).astype(np.uint8)
+    if angle:
+        img = rotate(img, angle)
+    ys, xs = np.nonzero(img < 200)
+    if not len(ys):
+        return []
+    m = dpi // 10
+    y0, y1 = max(0, int(ys.min()) - m), min(img.shape[0], int(ys.max()) + m)
+    x0, x1 = max(0, int(xs.min()) - m), min(img.shape[1], int(xs.max()) + m)
+    words = _printed_words(_recognize(np.ascontiguousarray(img[y0:y1, x0:x1]), dpi, language, tessdata), dpi)
+    return [(r[0] + x0, r[1] + y0, r[2] + x0, r[3] + y0, r[4], COLOR_BLOCK + r[5], r[6]) for r in words]
+
+
+def _printed_words(raw: list, dpi: int) -> list:
+    """Aus der Erkennung der farbigen Tinte nur gedruckte Schrift behalten: richtige Wörter in Schriftgröße.
+    Handschrift (Unterschriften) liefert Fetzen und wird verworfen."""
+    k = 72.0 / dpi
+    lines: dict[tuple, list] = {}
+    for r in raw:
+        lines.setdefault((r[5], r[6]), []).append(r)
+    out = []
+    for ws in lines.values():
+        good = 0
+        for r in ws:
+            n = sum(c.isalnum() for c in r[4])
+            h = (r[3] - r[1]) * k
+            shape = (r[2] - r[0]) / max(1.0, (r[3] - r[1]) * max(1, len(r[4])))
+            if n >= 0.7 * len(r[4]) and n >= 3 and 5 <= h <= 30 and 0.2 <= shape <= 1.0:
+                good += n
+        if good >= 0.6 * sum(len(r[4]) for r in ws) and good >= 4:
+            out.extend(ws)
+    return out
+
+
+def _merge_colored(base: list, extra: list) -> list:
+    """Farbige Wörter in die Zeilen des schwarzen Texts einsortieren („Patient: Lukas Brenner“)."""
+    if not extra:
+        return base
+    lines: list[list] = []
+    seen: dict[tuple, list] = {}
+    for r in base:
+        key = (r[5], r[6])
+        if key not in seen:
+            seen[key] = []
+            lines.append(seen[key])
+        seen[key].append(r)
+    new: dict[tuple, list] = {}
+    for r in extra:
+        new.setdefault((r[5], r[6]), []).append(r)
+    for ws in new.values():
+        y0, y1 = min(r[1] for r in ws), max(r[3] for r in ws)
+        best = None
+        for ln in lines:
+            a, b = min(r[1] for r in ln), max(r[3] for r in ln)
+            if min(y1, b) - max(y0, a) > 0.5 * min(y1 - y0, b - a):
+                best = ln
+                break
+        if best is None:
+            pos = next((i for i, ln in enumerate(lines) if min(r[1] for r in ln) > y0), len(lines))
+            lines.insert(pos, list(ws))
+        else:
+            best.extend(ws)
+            best.sort(key=lambda r: r[0])
+    out = []
+    for i, ln in enumerate(lines):  # Zeilen neu nummerieren, farbige Wörter bleiben am Block erkennbar
+        out.extend((*r[:5], COLOR_BLOCK if r[5] >= COLOR_BLOCK else 0, i) for r in ln)
+    return out
+
+
 def ocr_page(page, tessdata: str, language: str = "deu", preprocess: bool = True):
     """Gibt (Wörter, dpi, Winkel) zurück. Wörter: (x0, y0, x1, y1, text, block, zeile) in Seitenkoordinaten."""
     dpi = choose_dpi(page)
     rgb = _render_rgb(page, dpi)
     colored = colored_mask(rgb)
     lum = (rgb[..., 0] * 0.299 + rgb[..., 1] * 0.587 + rgb[..., 2] * 0.114).astype(np.uint8)
-    if colored.sum() > 0.0002 * colored.size:
+    full = lum
+    any_color = colored.sum() > 0.0002 * colored.size
+    if any_color:
         # Farbige Unterschrift auf dem Text: Tinte auf Papierfarbe setzen, damit der Text wieder lesbar wird
         lum = lum.copy()
         lum[colored] = 255
@@ -177,21 +270,16 @@ def ocr_page(page, tessdata: str, language: str = "deu", preprocess: bool = True
         angle = estimate_skew(img)
         if angle:
             img = rotate(img, angle)  # Schräglage ausgleichen
+    raw = _recognize(img, dpi, language, tessdata)
+    raw = _merge_colored(raw, _read_colored(full, colored, angle, dpi, language, tessdata)) if any_color else raw
     h, w = img.shape
-    gray = fitz.Pixmap(fitz.csGRAY, w, h, img.tobytes(), 0)
-    clean = fitz.Pixmap(fitz.csRGB, gray)  # MuPDF-OCR liefert bei Graustufen-Pixmaps keinen Text
-    clean.set_dpi(dpi, dpi)
-    with fitz.open("pdf", clean.pdfocr_tobytes(language=language, tessdata=tessdata)) as od:
-        opage = od[0]
-        raw = opage.get_text("words", sort=True)
-        sx, sy = w / opage.rect.width, h / opage.rect.height  # Punkte -> Pixel
     zoom = 72.0 / dpi
     t = math.radians(angle)
     c, s = math.cos(t), math.sin(t)
     cx, cy = (w - 1) / 2.0, (h - 1) / 2.0
     words = []
-    for x0, y0, x1, y1, txt, blk, ln, _wn in raw:
-        corners = [(x0 * sx, y0 * sy), (x1 * sx, y0 * sy), (x0 * sx, y1 * sy), (x1 * sx, y1 * sy)]
+    for x0, y0, x1, y1, txt, blk, ln in raw:
+        corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
         if angle:  # Rückrechnung ins Originalbild: rotate() tastet src = R(angle) * ziel ab
             pts = []
             for px, py in corners:
@@ -213,12 +301,26 @@ def ocr_worker(path: str, pno: int, tessdata: str, language: str, preprocess: bo
 
 def page_is_blank(page, dpi: int = 150) -> bool:
     """Leere Seite (nur Papierstruktur/Rauschen, keine Tinte)? Auf dem Rohbild gemessen –
-    vor der Kontrastanhebung, sonst würde Rauschen zu Schrift verstärkt."""
+    vor der Kontrastanhebung, sonst würde Rauschen zu Schrift verstärkt.
+    Auch eine einzelne kurze Zeile zählt als Inhalt: gesucht werden nebeneinanderliegende Felder mit der
+    Tintendichte von Schrift. Staubkörner sind dafür zu dünn, Lochung und Schatten zu dicht."""
     pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY, alpha=False)
     img = _to_array(pix).astype(np.float32)
-    bg = float(np.median(img))
-    ink = np.count_nonzero(img < bg - 45)
-    return ink / img.size < 0.0015
+    ink = img < float(np.median(img)) - 45
+    if np.count_nonzero(ink) / img.size >= 0.0015:
+        return False
+    b = 24  # etwa 4 mm
+    h, w = ink.shape[0] // b * b, ink.shape[1] // b * b
+    if not h or not w:
+        return True
+    for dy in (0, b // 2):  # zweites Raster um eine halbe Zeile versetzt
+        part = ink[dy:h - b + dy if dy else h, :w]
+        d = part.reshape(part.shape[0] // b, b, w // b, b).mean(axis=(1, 3))
+        row = (d > 0.05) & (d < 0.6)
+        run = row[:, :-2] & row[:, 1:-1] & row[:, 2:]  # drei Felder nebeneinander (rund 12 mm)
+        if run.any():
+            return False
+    return True
 
 
 def find_ink_components(gray: np.ndarray, dpi: int, exclude: np.ndarray | None = None,

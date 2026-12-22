@@ -1,5 +1,41 @@
 # Änderungen
 
+## 0.8.4 (Hotfix)
+**Wichtig: schließt Fälle, in denen Daten ungeschwärzt blieben.** Bereits geschwärzte Dateien, auf die einer der Punkte
+zutrifft, bitte noch einmal prüfen.
+
+PDF und Scans
+- Gedrehte Seiten: Balken und selbst gezogene Bereiche sitzen jetzt an der richtigen Stelle.
+- Wird das Original nach dem Öffnen verändert, speichert SchwarzWerk nicht mehr, sondern bietet an, neu zu lesen.
+- Einstellige Hausnummern, Initialen und sehr kleine Schrift werden gelesen.
+- „Name:Lukas Brenner“ (ohne Leerzeichen) wird geschwärzt; teilweise überlappende Treffer lassen keinen Rest stehen.
+- Scan-Seiten mit nur einer kurzen Zeile gelten nicht mehr als leer. Blau gedruckter Text wird gelesen.
+- Schrift, die als Zeichnung gespeichert ist, wird per Texterkennung gelesen. Solche Seiten werden beim Schwärzen in ein
+  Bild umgewandelt, ebenso Seiten, auf denen ein Bereich eine gezeichnete Unterschrift nur teilweise abdeckt.
+- Mehrseitige, gedrehte TIFF-Dateien: alle Seiten werden geladen.
+
+Erkennung
+- Adressen wie „Hamburger Str. 165“, „Am Markt 5“, „Straße des 17. Juni 135“, „Musterstraße 12-14“.
+- Namen in GROSSBUCHSTABEN, mit Initiale („Dr. A. Kessler“) und über einen Zeilenumbruch.
+- Datum „12. März 2021“ und „2021-03-12“, Kranken- und Rentenversicherungsnummer.
+
+Word
+- Namen neben Tabulatoren und Zeilenumbrüchen werden geschwärzt; Tabulatoren werden nicht mehr vervielfacht.
+- Gelöschter Text aus der Änderungsverfolgung, Diagramm- und SmartArt-Beschriftungen und Formulardaten werden
+  mitgeschwärzt. Bildbeschreibungen, Vorschaubild, Firma, Bearbeiterliste und eigene Eigenschaften werden entfernt.
+- Unterschriften: auch frei schwebende Bilder; Nummern stammen immer aus der Word-Datei.
+
+Neu: Kontrolle nach dem Speichern
+- Die fertige Datei wird nach allen ausgewählten Begriffen durchsucht. Ist noch etwas lesbar, erscheint eine Warnung mit
+  Fundort. Bei Scans prüft das nur die Textebene, nicht das Bild.
+- Vor dem Speichern wird gefragt, wenn ausgewählte Begriffe auf keiner Seite gefunden wurden.
+
+Sonstiges
+- Gemerkte Stände aus 0.8.3 werden einmal neu gelesen; Haken, Farben und Bereiche bleiben, neue Treffer kommen dazu.
+- „Später neu starten“ nach einem Update schaltet die Rückfrage bei ungespeicherter Arbeit nicht mehr ab.
+- „Liste leeren“ löscht die Dateipfade vollständig.
+- Neue Vollversionen ohne Hotfix-Paket werden angezeigt. Fehlen die Sprachdaten der Texterkennung, erscheint eine Warnung.
+
 ## 0.8.3 (Hotfix)
 - **Bearbeitungsstand speichern und später weitermachen**
   - „Stand merken“ (Strg+M): automatisch je Dokument. Beim nächsten Öffnen fragt SchwarzWerk „Weitermachen?“.

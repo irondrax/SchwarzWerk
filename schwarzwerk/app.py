@@ -93,8 +93,9 @@ class Analyzer(QThread):
 
 
 class Saver(QThread):
-    done = Signal(int)
+    done = Signal(int, list)     # Anzahl Stellen, noch lesbare Begriffe [(Begriff, Fundort)]
     failed = Signal(str)
+    changed = Signal()           # Original seit der Analyse verändert
 
     def __init__(self, doc, dst, terms, areas, colors: dict, area_color: str):
         super().__init__()
@@ -103,7 +104,10 @@ class Saver(QThread):
     def run(self):
         doc, dst, terms, areas, colors, area_color = self.args
         try:
-            self.done.emit(doc.redact(dst, terms, areas, lambda t: colors.get(t, "#000000"), area_color))
+            n = doc.redact(dst, terms, areas, lambda t: colors.get(t, "#000000"), area_color)
+            self.done.emit(n, engine.verify(dst, terms))  # Kontrolle an der fertigen Datei
+        except engine.DocumentChanged:
+            self.changed.emit()
         except Exception as e:  # noqa: BLE001
             self.failed.emit(str(e))
 
@@ -602,11 +606,11 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, "Update fehlgeschlagen", msg)
 
     def _update_ready(self):
-        self._force_close = True
         self._udlg.finish("Hotfix übernommen.")
         self._udlg.hide()
-        if yes_no(self, "Update fertig", "Der Hotfix ist übernommen. Jetzt neu starten, damit er wirkt?"):
-            import subprocess
+        if yes_no(self, "Update fertig", "Der Hotfix ist übernommen. Jetzt neu starten, damit er wirkt?") \
+                and self._confirm_discard():  # seit der letzten Rückfrage kann weitergearbeitet worden sein
+            self._force_close = True
             if updater.is_frozen():
                 subprocess.Popen([sys.executable, *sys.argv[1:]])
             QApplication.quit()
@@ -629,8 +633,7 @@ class MainWindow(QMainWindow):
         self.settings.setValue("theme", self.opts["theme"])
         self.settings.setValue("remember_recent", self.opts["recent"])
         if not self.opts["recent"]:
-            self.settings.setValue("recent", [])
-            self._refresh_recent()
+            self._forget_recent()
         if old["theme"] != self.opts["theme"]:
             self.apply_theme()
         if self.path and old["ocr"] != self.opts["ocr"]:
@@ -885,13 +888,19 @@ class MainWindow(QMainWindow):
     def _remove_recent(self, path: str):
         rec = [p for p in self.settings.value("recent", [], type=list) if p != path]
         self.settings.setValue("recent", rec)
+        self.settings.setValue("recent_times", json.dumps({p: t for p, t in self._recent_times().items() if p in rec}))
         self._refresh_recent()
 
     def _clear_recent(self):
         if yes_no(self, "Liste leeren", "Die Liste „Zuletzt geöffnet“ wirklich leeren?\n"
                   "Die Dateien selbst bleiben unverändert."):
-            self.settings.setValue("recent", [])
-            self._refresh_recent()
+            self._forget_recent()
+
+    def _forget_recent(self):
+        """Liste samt Zeitstempeln löschen – auch dort stehen die Dateipfade."""
+        self.settings.setValue("recent", [])
+        self.settings.remove("recent_times")
+        self._refresh_recent()
 
     def _remember(self, path: str):
         if not self.opts["recent"]:
@@ -1099,7 +1108,7 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             self._stop_worker()
         self.banner.start(f"Analysiere {Path(self.path).name} …")
-        cached = (self._resume or {}).get("analysis") if self._resume_exact else None
+        cached = session.usable_analysis(self._resume) if self._resume_exact else None
         self.worker = Analyzer(self.path, self.opts["ner"] and detect.nlp_available(), self.opts["ocr"], cached)
         w = self.worker  # Signale veralteter Analysen (anderes Dokument) ignorieren
         w.progress.connect(lambda i, n, w=w: w is self.worker and self.banner.update_progress(
@@ -1152,20 +1161,23 @@ class MainWindow(QMainWindow):
         self.area_btn.setEnabled(doc.is_pdf_like)
         self.area_btn.setToolTip(self.area_btn.toolTip() if doc.is_pdf_like
                                  else "Bereichs-Schwärzung ist nur bei PDFs und Scans möglich")
-        resumed = self._resume
+        resumed, added = self._resume, 0
         if resumed:
             session.apply(self, resumed, include_areas=self._resume_areas)
+            added = session.merge_new(self, findings)  # leer, wenn nichts neu gelesen wurde
             self._resume = None
         else:
             self._set_findings(findings)
         self._recompute_boxes()
         self.dirty = True
-        self.remembered = bool(resumed)
+        self.remembered = bool(resumed) and not added
         self.refresh()
+        self._warn_unread(doc)
         if resumed:
             page = int(resumed.get("view", {}).get("page", 0))
             QTimer.singleShot(150, lambda: self.view.scroll_to(page))
-            self.status.showMessage(f"Bearbeitungsstand wiederhergestellt ({session.summary(resumed)}).", 10000)
+            new = (f" Neu gefunden: {added} {plural(added, 'Treffer', 'Treffer')} – bitte prüfen." if added else "")
+            self.status.showMessage(f"Bearbeitungsstand wiederhergestellt ({session.summary(resumed)}).{new}", 10000)
             return
         ocr = " · per Texterkennung gelesen" if doc.analysis and doc.analysis.ocr_used and doc.is_pdf_like else ""
         under = self._text_under_signatures(doc)
@@ -1180,6 +1192,14 @@ class MainWindow(QMainWindow):
                                 "Im Dokument wurde kein Text erkannt.\n\nTipp: In den Einstellungen "
                                 "„Texterkennung erzwingen“ aktivieren, eigene Begriffe hinzufügen oder "
                                 "Bereiche mit der Maus schwärzen.")
+
+    def _warn_unread(self, doc):
+        pages = [p + 1 for p in (doc.analysis.unread if doc.analysis else [])]
+        if pages:
+            QMessageBox.warning(self, "Scan nicht gelesen",
+                                f"Seite(n) {', '.join(map(str, pages))} sind eingescannt, aber die Sprachdaten der "
+                                "Texterkennung fehlen (Ordner „tessdata“).\n\nDort wird NICHTS automatisch gefunden. "
+                                "Bitte das Programm neu entpacken oder die Stellen von Hand schwärzen.")
 
     def _text_under_signatures(self, doc) -> list[int]:
         """Seiten, auf denen Text im Bereich einer Unterschrift erkannt wurde (zum Nachprüfen)."""
@@ -1476,6 +1496,15 @@ class MainWindow(QMainWindow):
             if not yes_no(self, "Nichts ausgewählt", "Es ist nichts zum Schwärzen ausgewählt. "
                           "Trotzdem speichern?"):
                 return False
+        if self.doc.is_pdf_like and self.doc.analysis:
+            found = {b.term for b in self.boxes_all}
+            missing = [t for t in active if t not in found]
+            if missing and not yes_no(
+                    self, "Nicht alles gefunden",
+                    "Diese ausgewählten Begriffe wurden auf keiner Seite gefunden und werden nicht geschwärzt:\n\n"
+                    + "\n".join(f"• {t}" for t in missing[:10]) + ("\n…" if len(missing) > 10 else "")
+                    + "\n\nTrotzdem speichern?", yes="Trotzdem speichern", no="Zurück"):
+                return False
         src = Path(self.path)
         suffix = engine.output_suffix(self.path)
         last_dir = self.settings.value("last_save_dir", "", type=str)
@@ -1492,8 +1521,9 @@ class MainWindow(QMainWindow):
         colors = {t: self.color_of(t) for t in active}
         self._legend = self._legend_for(active, bool(self.areas))
         self.saver = Saver(self.doc, dst, active, list(self.areas), colors, self.area_color())
-        self.saver.done.connect(lambda n: self._saved(dst, n))
+        self.saver.done.connect(lambda n, left: self._saved(dst, n, left))
         self.saver.failed.connect(self._save_failed)
+        self.saver.changed.connect(self._original_changed)
         self.saver.finished.connect(self._update_actions)
         self.saver.start()
         self._update_actions()
@@ -1510,9 +1540,30 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "Speichern fehlgeschlagen",
                              f"{msg}\n\nIst die Datei vielleicht in einem anderen Programm geöffnet?")
 
-    def _saved(self, dst: str, n: int):
+    def _original_changed(self):
+        """Nichts gespeichert: Die Balken gehören zu einem älteren Inhalt der Datei."""
+        self.banner.hide()
+        if yes_no(self, "Dokument verändert",
+                  f"„{Path(self.path).name}“ wurde seit dem Öffnen verändert. Die Balken könnten an der falschen Stelle "
+                  "sitzen, deshalb wurde nichts gespeichert.\n\nDokument jetzt neu lesen?", yes="Neu lesen",
+                  no="Abbrechen"):
+            state = session.build(self)
+            self.dirty = False  # der Stand wird gleich wieder angeboten
+            self.load(self.path, resume=state)
+
+    def _saved(self, dst: str, n: int, left: list | None = None):
         """Erfolg ohne blockierenden Dialog: Hinweisleiste mit „Datei öffnen“ / „Ordner öffnen“."""
         self.banner.hide()
+        if left:  # Kontrolle hat noch lesbare Begriffe gefunden
+            self.success.hide()
+            self.status.showMessage(f"Achtung: In {Path(dst).name} sind noch Begriffe lesbar – nicht weitergeben.")
+            QMessageBox.warning(self, "Schwärzung unvollständig",
+                                f"Die Datei „{Path(dst).name}“ wurde gespeichert, enthält aber noch lesbare Begriffe:"
+                                "\n\n" + "\n".join(f"• {t} ({where})" for t, where in left[:12])
+                                + ("\n…" if len(left) > 12 else "")
+                                + "\n\nBitte NICHT weitergeben. Schwärzen Sie die Stellen von Hand (Bereich, Taste B) "
+                                "und speichern Sie erneut.")
+            return
         self.dirty = False
         self._update_actions()
         self.settings.setValue("last_save_dir", str(Path(dst).parent))

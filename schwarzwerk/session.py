@@ -19,6 +19,9 @@ import pymupdf as fitz
 
 FORMAT = 1
 PROJECT_EXT = ".swproj"
+# Erhöhen, sobald sich Wortliste oder Texterkennung ändern: ältere Stände werden dann neu gelesen (Haken, Farben und
+# Bereiche bleiben erhalten). 2 = seit 0.8.4 (kurze Wörter, gedrehte Seiten, farbiger Text)
+ANALYSIS_VERSION = 2
 
 
 # ------------------------------------------------------------------ Ablage
@@ -101,7 +104,8 @@ def build(win) -> dict:
         "app": __version__,
         "saved_at": datetime.now().isoformat(timespec="minutes"),
         "doc": {"path": str(Path(win.path).resolve()), "name": Path(win.path).name, "size": st.st_size,
-                "sha256": file_sha256(win.path)},
+                # Prüfsumme von der Analyse: zu diesem Inhalt gehören die Positionen
+                "sha256": getattr(doc, "sha256", "") or file_sha256(win.path)},
         "state": {
             "findings": dict(win.findings),
             "checked": dict(win.checked),
@@ -113,7 +117,15 @@ def build(win) -> dict:
     }
     if doc is not None and doc.is_pdf_like and doc.analysis is not None:
         data["analysis"] = doc.analysis.to_dict()
+        data["analysis_version"] = ANALYSIS_VERSION
     return data
+
+
+def usable_analysis(data: dict | None) -> dict | None:
+    """Gespeichertes Leseergebnis, sofern es mit dieser Programmversion entstanden ist."""
+    if data and data.get("analysis_version") == ANALYSIS_VERSION:
+        return data.get("analysis")
+    return None
 
 
 def apply(win, data: dict, include_areas: bool = True) -> None:
@@ -123,8 +135,35 @@ def apply(win, data: dict, include_areas: bool = True) -> None:
     win.checked = {t: bool(st.get("checked", {}).get(t, True)) for t in win.findings}
     win.groups_on.update({g: bool(v) for g, v in st.get("groups_on", {}).items()})
     win.term_colors = {t: c for t, c in st.get("term_colors", {}).items() if t in win.findings}
+    if data.get("analysis_version") != ANALYSIS_VERSION or not include_areas:
+        _refresh_signatures(win)
     win.areas = ([(int(a[0]), fitz.Rect(a[1], a[2], a[3], a[4])) for a in st.get("areas", [])]
                  if include_areas else [])
+
+
+def _refresh_signatures(win) -> None:
+    """Nach erneutem Lesen gelten die neuen Unterschrifts-Vorschläge. Haken bleiben nur, wenn die Anzahl gleich ist."""
+    old = [t for t, c in win.findings.items() if c == "UNTERSCHRIFT"]
+    new = win.doc.signature_terms() if win.doc else []
+    keep = {t: win.checked.get(t, True) for t in old} if len(old) == len(new) else {}
+    for t in old:
+        win.findings.pop(t)
+        win.checked.pop(t, None)
+    for t in new:
+        win.findings[t] = "UNTERSCHRIFT"
+        win.checked[t] = keep.get(t, True)
+
+
+def merge_new(win, findings: list) -> int:
+    """Neu gefundene Daten zum wiederhergestellten Stand hinzunehmen (aktiv). Gibt die Anzahl zurück."""
+    from . import detect
+    n = 0
+    for f in detect.unique_terms(findings):
+        if f.text not in win.findings:
+            win.findings[f.text] = f.category
+            win.checked[f.text] = True
+            n += 1
+    return n
 
 
 def matches(data: dict, doc_path: str) -> bool:

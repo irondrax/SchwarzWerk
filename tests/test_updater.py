@@ -198,3 +198,16 @@ def test_deactivate_falls_back_to_bundled(tmp_path):
 def base_v():
     from schwarzwerk import __version__
     return __version__
+
+
+def test_full_release_without_hotfix_is_announced(monkeypatch):
+    """Eine neue Vollversion ohne Hotfix-Paket darf nicht als „neueste Version“ gemeldet werden."""
+    import overlay_loader
+    monkeypatch.setattr(overlay_loader, "CURRENT", "0.8.4")
+    for tag, new in (("v0.9.0", True), ("v0.8.4", False), ("v0.8.0", False)):
+        release = json.dumps({"tag_name": tag, "body": "", "assets": []}).encode()
+        monkeypatch.setattr(updater, "_get", lambda url, timeout=30, r=release: r)
+        info = updater.check()
+        assert (info is not None) == new
+        if new:
+            assert info.manual and info.version == "0.9.0"
