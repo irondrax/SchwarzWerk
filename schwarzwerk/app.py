@@ -85,7 +85,8 @@ class Analyzer(QThread):
             if self.stop:
                 raise pdf.AnalysisCancelled()
             # beim Weitermachen kommen die Treffer aus dem gespeicherten Stand
-            self.done.emit(doc, [] if self.cached else detect.detect(doc.text, self.use_ner))
+            self.done.emit(doc, [] if self.cached else detect.detect(
+                doc.text, self.use_ner, scans=doc.scan_spans()))
         except pdf.AnalysisCancelled:
             self.cancelled.emit()
         except Exception as e:  # noqa: BLE001
@@ -97,15 +98,15 @@ class Saver(QThread):
     failed = Signal(str)
     changed = Signal()           # Original seit der Analyse verändert
 
-    def __init__(self, doc, dst, terms, areas, colors: dict, area_color: str):
+    def __init__(self, doc, dst, terms, areas, colors: dict, area_color: str, cased=()):
         super().__init__()
-        self.args = (doc, dst, terms, areas, colors, area_color)
+        self.args = (doc, dst, terms, areas, colors, area_color, cased)
 
     def run(self):
-        doc, dst, terms, areas, colors, area_color = self.args
+        doc, dst, terms, areas, colors, area_color, cased = self.args
         try:
-            n = doc.redact(dst, terms, areas, lambda t: colors.get(t, "#000000"), area_color)
-            self.done.emit(n, engine.verify(dst, terms))  # Kontrolle an der fertigen Datei
+            n = doc.redact(dst, terms, areas, lambda t: colors.get(t, "#000000"), area_color, cased)
+            self.done.emit(n, engine.verify(dst, terms, cased))  # Kontrolle an der fertigen Datei
         except engine.DocumentChanged:
             self.changed.emit()
         except Exception as e:  # noqa: BLE001
@@ -249,6 +250,8 @@ class MainWindow(QMainWindow):
         self.findings: dict[str, str] = {}
         self.checked: dict[str, bool] = {}
         self.groups_on: dict[str, bool] = {g: True for g in detect.GROUPS}
+        self.unsure: set[str] = set()     # Vorschläge des Sprachmodells, die nicht von selbst geschwärzt werden
+        self._unsure_seen = False         # Rückfrage dazu wurde für dieses Dokument schon gezeigt
         self.areas: list[tuple[int, object]] = []
         self.term_colors: dict[str, str] = {}   # Begriff -> eigene Schwärzungsfarbe
         self.cat_colors: dict[str, str] = json.loads(self.settings.value("cat_colors", "{}", type=str) or "{}")
@@ -490,6 +493,11 @@ class MainWindow(QMainWindow):
         self.summary.setMinimumHeight(44)
         self.summary.setAlignment(Qt.AlignTop | Qt.AlignLeft)
         self.summary.linkActivated.connect(lambda _: self.reanalyze())
+        self.unsure_hint = QLabel()
+        self.unsure_hint.setWordWrap(True)
+        self.unsure_hint.setTextFormat(Qt.RichText)
+        self.unsure_hint.linkActivated.connect(lambda _: self.accept_unsure())
+        self.unsure_hint.hide()
 
         side = QWidget()
         side.setObjectName("SidePanel")
@@ -510,6 +518,7 @@ class MainWindow(QMainWindow):
         r2.addWidget(self.add_edit, 1)
         r2.addWidget(add_btn)
         sl.addLayout(r2)
+        sl.addWidget(self.unsure_hint)
         sl.addWidget(self.summary)
 
         self.splitter = QSplitter()
@@ -697,12 +706,13 @@ class MainWindow(QMainWindow):
 
     def _snapshot(self) -> dict:
         return copy.deepcopy({"findings": self.findings, "checked": self.checked,
-                              "groups_on": self.groups_on, "areas": self.areas, "term_colors": self.term_colors})
+                              "groups_on": self.groups_on, "areas": self.areas, "term_colors": self.term_colors,
+                              "unsure": self.unsure})
 
     def _restore(self, s: dict):
         self.findings, self.checked = s["findings"], s["checked"]
         self.groups_on, self.areas = s["groups_on"], s["areas"]
-        self.term_colors = s["term_colors"]
+        self.term_colors, self.unsure = s["term_colors"], s["unsure"]
         self._recompute_boxes()
         self.refresh()
 
@@ -768,6 +778,7 @@ class MainWindow(QMainWindow):
             pdf.forget_password(self.path)
         self.path, self.doc = None, None
         self.findings, self.checked, self.areas, self.boxes_all = {}, {}, [], []
+        self.unsure, self._unsure_seen = set(), False
         self.term_colors = {}
         self.groups_on = {g: True for g in detect.GROUPS}
         self.undo_stack.clear()
@@ -1058,6 +1069,7 @@ class MainWindow(QMainWindow):
         self.path, self.doc = path, None
         self._ctx_cache = (None, {})
         self.findings, self.checked, self.areas, self.boxes_all = {}, {}, [], []
+        self.unsure, self._unsure_seen = set(), False
         self.term_colors = {}
         self.groups_on = {g: True for g in detect.GROUPS}
         self.undo_stack.clear()
@@ -1142,7 +1154,8 @@ class MainWindow(QMainWindow):
             return
         QApplication.setOverrideCursor(QCursor(Qt.WaitCursor))
         try:
-            found = detect.detect(self.doc.text, self.opts["ner"] and detect.nlp_available())
+            found = detect.detect(self.doc.text, self.opts["ner"] and detect.nlp_available(),
+                                  scans=self.doc.scan_spans())
             self._mutate(lambda: self._set_findings(found), recompute=True)
         finally:
             QApplication.restoreOverrideCursor()
@@ -1216,16 +1229,19 @@ class MainWindow(QMainWindow):
     def _set_findings(self, findings: list):
         manual = {t: c for t, c in self.findings.items() if c == "MANUELL"}
         old = dict(self.checked)
-        self.findings = {f.text: f.category for f in detect.unique_terms(findings)}
+        terms = detect.unique_terms(findings)
+        self.findings = {f.text: f.category for f in terms}
+        self.unsure = {f.text for f in terms if not f.sure and f.text not in manual}
         self.findings.update(manual)
         # Unterschriften: Vorschläge aus der Dokumentanalyse, standardmäßig aktiv
         if self.doc:
             for t in self.doc.signature_terms():
                 self.findings[t] = "UNTERSCHRIFT"
-        self.checked = {t: old.get(t, True) for t in self.findings}
+        self.checked = {t: old.get(t, t not in self.unsure) for t in self.findings}
 
     def _recompute_boxes(self):
-        self.boxes_all = self.doc.boxes(list(self.findings)) if self.doc else []
+        self.boxes_all = (self.doc.boxes(list(self.findings), detect.cased_terms(self.findings))
+                          if self.doc else [])
 
     # ================================================================ Treffer bearbeiten
     def group_on(self, cat: str) -> bool:
@@ -1245,6 +1261,24 @@ class MainWindow(QMainWindow):
             self._mutate(lambda: self.groups_on.__setitem__(group, on),
                          f"Kategorie „{group}“ {'an' if on else 'aus'}")
 
+    def open_unsure(self) -> list[str]:
+        """Unsichere Treffer, die derzeit nicht geschwärzt werden."""
+        return [t for t in self.findings if t in self.unsure and not self.checked.get(t)
+                and self.group_on(self.findings[t])]
+
+    def accept_unsure(self):
+        terms = self.open_unsure()
+        if terms:
+            self._mutate(lambda: self.checked.update(dict.fromkeys(terms, True)),
+                         f"{len(terms)} {plural(len(terms), 'Treffer wird', 'Treffer werden')} geschwärzt")
+
+    def _update_unsure_hint(self):
+        n = len(self.open_unsure())
+        self.unsure_hint.setVisible(bool(n))
+        self.unsure_hint.setText(
+            f"<span style='color:{theme.WARN}'><b>{n}</b> {plural(n, 'unsicherer', 'unsichere')} Treffer (mit „?“) – "
+            f"nicht geschwärzt.</span> <a style='color:{theme.ACCENT}' href='#'>Alle schwärzen</a>" if n else "")
+
     def check_all(self, on: bool):
         def fn():
             for t, c in self.findings.items():
@@ -1253,7 +1287,7 @@ class MainWindow(QMainWindow):
         self._mutate(fn, "Alle ausgewählt" if on else "Auswahl aufgehoben")
 
     def change_category(self, term: str, cat: str):
-        self._mutate(lambda: self.findings.__setitem__(term, cat), f"Kategorie von „{term}“ geändert")
+        self._mutate(lambda: self.findings.__setitem__(term, cat), f"Kategorie von „{term}“ geändert", recompute=True)
 
     def remove_term(self, term: str):
         def fn():
@@ -1442,7 +1476,8 @@ class MainWindow(QMainWindow):
     def refresh(self, *_):
         if self.doc:
             self.tree.populate(self.findings, self.checked,
-                               {**self.groups_on, MANUAL_GROUP: True}, self._stats(), self._contexts())
+                               {**self.groups_on, MANUAL_GROUP: True}, self._stats(), self._contexts(), self.unsure)
+        self._update_unsure_hint()
         self.update_preview()
         self._update_actions()
 
@@ -1478,7 +1513,10 @@ class MainWindow(QMainWindow):
         out, pos = [], 0
         if active:
             alts = "|".join(r"\s+".join(re.escape(w) for w in t.split()) for t in sorted(active, key=len, reverse=True))
+            cased = {t.casefold() for t in detect.cased_terms(self.findings)}
             for m in re.finditer(r"(?<!\w)(?:" + alts + r")(?!\w)", text, re.IGNORECASE):
+                if m.group().casefold() in cased and not m.group()[0].isupper():
+                    continue
                 out.append(html.escape(text[pos:m.start()]))
                 out.append(f'<span style="background:#000;color:#ff0">{html.escape(m.group())}</span>')
                 pos = m.end()
@@ -1495,6 +1533,14 @@ class MainWindow(QMainWindow):
         if not active and not self.areas:
             if not yes_no(self, "Nichts ausgewählt", "Es ist nichts zum Schwärzen ausgewählt. "
                           "Trotzdem speichern?"):
+                return False
+        unsure = self.open_unsure()
+        if unsure and not self._unsure_seen:
+            self._unsure_seen = True  # einmal je Dokument
+            if not yes_no(self, "Unsichere Treffer",
+                          f"{len(unsure)} unsichere Treffer werden NICHT geschwärzt, weil es wahrscheinlich keine Namen "
+                          "sind:\n\n" + "\n".join(f"• {t}" for t in unsure[:12]) + ("\n…" if len(unsure) > 12 else "")
+                          + "\n\nSo speichern?", yes="So speichern", no="Zurück zur Liste"):
                 return False
         if self.doc.is_pdf_like and self.doc.analysis:
             found = {b.term for b in self.boxes_all}
@@ -1520,7 +1566,8 @@ class MainWindow(QMainWindow):
         self.banner.start("Schwärze und speichere …", cancellable=False)
         colors = {t: self.color_of(t) for t in active}
         self._legend = self._legend_for(active, bool(self.areas))
-        self.saver = Saver(self.doc, dst, active, list(self.areas), colors, self.area_color())
+        self.saver = Saver(self.doc, dst, active, list(self.areas), colors, self.area_color(),
+                           detect.cased_terms(self.findings))
         self.saver.done.connect(lambda n, left: self._saved(dst, n, left))
         self.saver.failed.connect(self._save_failed)
         self.saver.changed.connect(self._original_changed)

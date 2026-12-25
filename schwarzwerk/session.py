@@ -20,8 +20,9 @@ import pymupdf as fitz
 FORMAT = 1
 PROJECT_EXT = ".swproj"
 # Erhöhen, sobald sich Wortliste oder Texterkennung ändern: ältere Stände werden dann neu gelesen (Haken, Farben und
-# Bereiche bleiben erhalten). 2 = seit 0.8.4 (kurze Wörter, gedrehte Seiten, farbiger Text)
-ANALYSIS_VERSION = 2
+# Bereiche bleiben erhalten). 2 = seit 0.8.4 (kurze Wörter, gedrehte Seiten, farbiger Text),
+# 3 = seit 0.8.5 (keine Fantasiewörter mehr aus Farbrauschen)
+ANALYSIS_VERSION = 3
 
 
 # ------------------------------------------------------------------ Ablage
@@ -112,6 +113,7 @@ def build(win) -> dict:
             "groups_on": dict(win.groups_on),
             "areas": [[int(p), r.x0, r.y0, r.x1, r.y1] for p, r in win.areas],
             "term_colors": dict(win.term_colors),
+            "unsure": sorted(t for t in win.unsure if t in win.findings),
         },
         "view": {"page": max(0, getattr(win.view, "_page", 0))},
     }
@@ -135,6 +137,7 @@ def apply(win, data: dict, include_areas: bool = True) -> None:
     win.checked = {t: bool(st.get("checked", {}).get(t, True)) for t in win.findings}
     win.groups_on.update({g: bool(v) for g, v in st.get("groups_on", {}).items()})
     win.term_colors = {t: c for t, c in st.get("term_colors", {}).items() if t in win.findings}
+    win.unsure = {t for t in st.get("unsure", []) if t in win.findings}
     if data.get("analysis_version") != ANALYSIS_VERSION or not include_areas:
         _refresh_signatures(win)
     win.areas = ([(int(a[0]), fitz.Rect(a[1], a[2], a[3], a[4])) for a in st.get("areas", [])]
@@ -155,13 +158,15 @@ def _refresh_signatures(win) -> None:
 
 
 def merge_new(win, findings: list) -> int:
-    """Neu gefundene Daten zum wiederhergestellten Stand hinzunehmen (aktiv). Gibt die Anzahl zurück."""
+    """Neu gefundene Daten zum wiederhergestellten Stand hinzunehmen (sichere aktiv). Gibt die Anzahl zurück."""
     from . import detect
     n = 0
     for f in detect.unique_terms(findings):
         if f.text not in win.findings:
             win.findings[f.text] = f.category
-            win.checked[f.text] = True
+            win.checked[f.text] = f.sure
+            if not f.sure:
+                win.unsure.add(f.text)
             n += 1
     return n
 

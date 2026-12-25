@@ -140,9 +140,19 @@ def rotate(img: np.ndarray, deg: float) -> np.ndarray:
 # ------------------------------------------------------------------ OCR
 def colored_mask(rgb: np.ndarray) -> np.ndarray:
     """Farbige Tinte (Kugelschreiber, Stempel): deutlich gesättigte Pixel. Schwarzer/grauer Text bleibt außen vor."""
+    # Papierton herausrechnen: Auf vergilbtem Papier oder bei warmem Licht wäre sonst fast alles „farbig“
+    paper = np.median(rgb[::4, ::4].reshape(-1, 3), axis=0)
+    if paper.min() > 90 and paper.max() - paper.min() > 6:
+        rgb = np.minimum(rgb * (paper.max() / paper).astype(np.float32), 255).astype(np.uint8)
     mx = rgb.max(axis=2).astype(np.int16)
     mn = rgb.min(axis=2).astype(np.int16)
-    core = ((mx - mn) >= 45) & (mx >= 50)
+    sat = mx - mn
+    # Farbrauschen einzelner Pixel ist keine Tinte: auch die Umgebung (3x3) muss farbig sein
+    p = np.pad(rgb.astype(np.uint16), ((1, 1), (1, 1), (0, 0)), mode="edge")
+    h, w = sat.shape
+    p = p[:h] + p[1:h + 1] + p[2:]
+    p = p[:, :w] + p[:, 1:w + 1] + p[:, 2:]
+    core = (sat >= 45) & (mx >= 50) & (p.max(axis=2).astype(np.int32) - p.min(axis=2) >= 30 * 9)
     # Randpixel des Strichs (Antialiasing) mit einbeziehen, damit kein Rest der Tinte stehen bleibt
     grown = core.copy()
     grown[1:, :] |= core[:-1, :]
@@ -216,6 +226,12 @@ def _printed_words(raw: list, dpi: int) -> list:
 
 def _merge_colored(base: list, extra: list) -> list:
     """Farbige Wörter in die Zeilen des schwarzen Texts einsortieren („Patient: Lukas Brenner“)."""
+    # Was schon als schwarzer Text gelesen wurde, nicht noch einmal übernehmen (farbige Ränder schwarzer Schrift)
+    def covered(r):
+        area = max(1.0, (r[2] - r[0]) * (r[3] - r[1]))
+        return any((min(r[2], b[2]) - max(r[0], b[0])) * (min(r[3], b[3]) - max(r[1], b[1])) > 0.3 * area
+                   for b in base if b[0] < r[2] and r[0] < b[2] and b[1] < r[3] and r[1] < b[3])
+    extra = [r for r in extra if not covered(r)]
     if not extra:
         return base
     lines: list[list] = []

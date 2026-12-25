@@ -4,7 +4,9 @@ from __future__ import annotations
 import importlib.util
 import re
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+
+from . import fachwoerter
 
 CATEGORIES = {
     "PERSON": "Name",
@@ -131,7 +133,10 @@ _STOP_CF = {w.casefold() for w in _STOP}
 
 # Namen nach Anrede/Titel und in beschrifteten Feldern – unabhängig vom Sprachmodell
 _TITLE = r"(?:(?:Dr|Prof|med|phil|rer|nat|jur|habil|dent|Dipl|Mag)\b\.?(?:-[A-ZÄÖÜa-zäöü]+\.?)?[ \t]?)"
-_NAME_WORD = r"[A-ZÄÖÜ][a-zäöüßé]+(?:['’-][A-ZÄÖÜ]?[a-zäöüßé]+)*"
+# Buchstaben aller lateinischen Schriften („Dvořák“, „Şahin“, „Łukasz“)
+_UP = "A-Z" + "".join(chr(c) for c in range(0xC0, 0x250) if chr(c).isupper())
+_LO = "a-z" + "".join(chr(c) for c in range(0xC0, 0x250) if chr(c).islower())
+_NAME_WORD = rf"[{_UP}][{_LO}]+(?:['’-][{_UP}]?[{_LO}]+)*"
 _PARTICLE = r"(?:von der|von dem|von den|van der|van den|von|van|zu|zur|vom|de|del|di|da|El|Al)"
 _TITLED = re.compile(
     rf"\b(?:(?:Herrn?|Frau|Familie|Fr\.|Hr\.)[ \t]+{_TITLE}*|(?:Dr|Prof)\.[ \t]?{_TITLE}*)"
@@ -139,7 +144,7 @@ _TITLED = re.compile(
     rf"(?:[ \t](?:[A-ZÄÖÜ]\.[ \t])?(?:{_PARTICLE}[ \t])?{_NAME_WORD})?)")
 _FIELD = re.compile(
     r"\b(?:Name|Vorname|Nachname|Zuname|Familienname|Geburtsname|Patient(?:in)?|Versicherte[rn]?)[ \t]*:[ \t]*"
-    r"((?:[A-ZÄÖÜ][\wäöüß.'’-]*)(?:,?[ \t][A-ZÄÖÜ][\wäöüß.'’-]*){0,3})")
+    r"((?:[" + _UP + r"][\wäöüß.'’-]*)(?:,?[ \t][" + _UP + r"][\wäöüß.'’-]*){0,3})")
 
 
 @dataclass(frozen=True)
@@ -148,6 +153,7 @@ class Finding:
     category: str
     start: int = -1
     end: int = -1
+    sure: bool = True   # False = Vorschlag: wird angezeigt, aber nicht von selbst geschwärzt
 
     @property
     def label(self) -> str:
@@ -172,7 +178,7 @@ def _load_nlp_locked():
             import spacy
             for name in MODELS:
                 try:
-                    _nlp = spacy.load(name, disable=["parser", "lemmatizer", "tagger", "morphologizer", "attribute_ruler"])
+                    _nlp = spacy.load(name, disable=["parser", "lemmatizer", "morphologizer", "attribute_ruler"])
                     break
                 except OSError:
                     continue
@@ -284,68 +290,164 @@ def _soften(text: str) -> str:
     return _CAPS_WORD.sub(low, text).replace("\n", " ")
 
 
-def _entities(nlp, text: str, include_org: bool) -> list[Finding]:
+# Automatisch gefundene Einzelwörter dieser Kategorien gelten nur großgeschrieben („Lang“, nicht „lang“)
+NAME_CATS = {"PERSON", "ORT", "ORG"}
+
+
+def cased_terms(findings: dict[str, str]) -> set[str]:
+    """Begriffe, bei denen die Großschreibung zählt: einzelne Namen, Orte, Organisationen (keine eigenen Begriffe)."""
+    return {t for t, c in findings.items() if c in NAME_CATS and len(t.split()) == 1 and t[:1].isupper()}
+
+
+# Wortarten (STTS), die sicher kein Name sind; Adjektive nur mit eindeutiger Endung („Marburger“ bleibt Vorschlag)
+_NO_NAME_TAG = re.compile(r"V|ADV|PART|PTK|PP|PD|PI|PW|KO|AP|ART|PRO|ITJ|\$|XY")
+_ADJ_END = re.compile(r"(?:isch|lich|ig|bar|sam|los|haft|iert|bedingt)(?:e|er|es|en|em)?$", re.IGNORECASE)
+_ROLES = {w.casefold() for w in (
+    "Kollege Kollegin Kollegen Kolleginnen Titel Vorname Nachname Name Geburtsname Geburtsdatum Direktor Direktorin "
+    "Präsident Präsidentin Minister Ministerin Lehrerin Therapeut Therapeutin Ärzte Ärztin Arzt Doktor Professor Rektor "
+    "Rektorin Deckblatt Unterschrift Straße Datum Geschlecht Alter Adresse Anrede Verfasser Antragsteller Weiblich Männlich Divers Unbekannt Bitte Siehe Nein Ja Keine Entfällt").split()}
+
+
+class _Words:
+    """Wortart und Wortschatz je Textstelle – trennt Namen von Fachwörtern und Lesefehlern."""
+
+    def __init__(self):
+        self.at: dict[int, tuple[str, bool]] = {}   # Beginn des Worts -> (Wortart, dem Modell bekannt)
+
+    @property
+    def tagged(self) -> bool:
+        """Liefert das Modell überhaupt Wortarten? Sonst wird nichts als unsicher eingestuft."""
+        return any(tag for tag, _ in self.at.values())
+
+    def add(self, doc, offset: int, only=None):
+        for t in doc:
+            pos = offset + t.idx
+            if t.text[:1].isalnum() and (only is None or only(pos)):
+                self.at[pos] = (t.tag_, t.has_vector)
+
+    def of(self, a: int, b: int, text: str) -> list[tuple[str, str, bool]]:
+        out = []
+        for m in re.finditer(r"\w[\w'’.-]*", text[a:b]):
+            tag, known = self.at.get(a + m.start(), ("", False))
+            out.append((m.group(), tag, known))
+        return out
+
+
+_SALUTATION = re.compile(r"(?:Herrn?|Frau|Familie)\s+(?=[A-ZÄÖÜ])")
+
+
+def _not_a_name(words: list[tuple[str, str, bool]]) -> bool:
+    """Eindeutig gewöhnliche Wörter: kein Eigenname darunter, nur Adjektive, Verben, Adverbien …"""
+    return bool(words) and all(
+        t and (_NO_NAME_TAG.match(t) or (t.startswith("ADJ") and _ADJ_END.search(w))) for w, t, _ in words)
+
+
+def _entities(nlp, text: str, include_org: bool, scans: list[tuple[int, int]], words: _Words) -> list[Finding]:
     """Namen, Orte, Organisationen. Zweiter Durchlauf für das, was das Modell sonst nicht erkennt:
     Namen in GROSSBUCHSTABEN und Namen, die über einen Zeilenumbruch gehen."""
     cats = {"PER": "PERSON", "LOC": "ORT", **({"ORG": "ORG"} if include_org else {})}
     out: list[Finding] = []
+    procedures = fachwoerter.procedures(text)
 
-    def ents(src):
+    def ents(src, only=None):
         for start, part in _chunks(src):
-            for ent in nlp(part).ents:
+            doc = nlp(part)
+            words.add(doc, start, only)
+            for ent in doc.ents:
                 cat = cats.get(ent.label_)
                 val = ent.text.strip(" .,;:-\n\t")
                 if cat and val:
                     pos = start + ent.start_char + ent.text.index(val)
                     yield cat, pos, pos + len(val)
 
-    for cat, a, b in ents(text):
+    def scanned(a):
+        return any(x <= a < y for x, y in scans)
+
+    def add(val, cat, a, b, caps=False):
+        if cat == "PERSON" and (m := _SALUTATION.match(val)):  # „Frau Klein“ -> „Klein“, gilt so im ganzen Text
+            val, a = val[m.end():], a + m.end()
+        ws = words.of(a, b, text)
+        if _not_a_name(ws) or any(x <= a and b <= y for x, y in procedures):
+            return
+        plain = [w[:1].islower() or w.isdigit() or fachwoerter.is_term(w) for w, _, _ in ws]
+        if ws and all(plain):  # Fachwörter aus Schule, Psychologie und Medizin
+            return
+        proper = any(t == "NE" for _, t, _ in ws)
+        known = [k for w, _, k in ws if len(w) > 2]
+        if len(ws) == 1:
+            sure = proper and (known == [True] or not scanned(a))
+        else:
+            sure = proper and not (scanned(a) and any(c.isdigit() for c in val))
+        if caps and scanned(a):  # Großbuchstaben auf Scans sind oft Lesefehler
+            sure = sure and bool(known) and all(known)
+        sure = sure or not tagged
+        if ws and all(p or fachwoerter.is_namesake(w) for p, (w, _, _) in zip(plain, ws)):
+            sure = False  # „Romberg sicher“, „nach Vojta“: Fachbegriff oder Person?
+        out.append(Finding(val, cat, a, b, sure))
+
+    first = list(ents(text))
+    tagged = words.tagged
+    for cat, a, b in first:
         if _plausible_entity(text[a:b]):
-            out.append(Finding(text[a:b], cat, a, b))
+            add(text[a:b], cat, a, b)
     soft = _soften(text)
     if soft == text:
         return out
     taken = [(f.start, f.end) for f in out]
-    for cat, a, b in ents(soft):
+    # Wortart von GROSSGESCHRIEBENEN Wörtern aus der Normalschreibung übernehmen
+    for cat, a, b in list(ents(soft, lambda pos: _CAPS_WORD.match(text, pos) is not None)):
         raw = text[a:b]
         breaks = raw.count("\n")
         caps = [w for w in raw.split() if _CAPS_WORD.fullmatch(w.strip(".,:;-"))]
         if (not breaks and not caps) or not _plausible_entity(soft[a:b]):
             continue
         if breaks:
-            words = raw.split()
+            parts = raw.split()
             # höchstens ein Umbruch mitten in einem Namen; was schon vollständig erkannt ist, bleibt wie es ist
-            if cat != "PERSON" or breaks > 1 or not 2 <= len(words) <= 4 or not all(w[0].isupper() for w in words):
+            if cat != "PERSON" or breaks > 1 or not 2 <= len(parts) <= 4 or not all(w[0].isupper() for w in parts):
                 continue
+            rest = parts[1:] if _SALUTATION.match(raw) else parts  # „Herrn Lukas / Brenner“ ist eine Person
+            if any(w.strip(".,:;").casefold() in _STOP_CF or w in ("Herrn", "Familie") for w in rest):
+                continue  # „… Wolf / Frau Stein“ sind zwei Personen
             if any(s < b and a < e and len(text[s:e].split()) >= 2 for s, e in taken):
                 continue
         elif len(raw.split()) == 1:
             line = text[text.rfind("\n", 0, a) + 1:(text + "\n").index("\n", b)]
             if len(raw) < 5 or not any(c.islower() for c in line):
                 continue  # Abkürzungen, OCR-Fetzen und Überschriften in Großbuchstaben
-        out.append(Finding(" ".join(raw.split()), cat, a, b))
+        add(" ".join(raw.split()), cat, a, b, bool(caps))
     return out
 
 
-def _titled_names(text: str) -> list[Finding]:
-    """„Dr. A. Kessler“, „Frau von Bergen“, „Name: LUKAS BRENNER“."""
+def _titled_names(text: str, words: _Words | None = None) -> list[Finding]:
+    """„Dr. A. Kessler“, „Frau von Bergen“, „Name: LUKAS BRENNER“. Mit words (Wortarten) werden gewöhnliche
+    Wörter an dieser Stelle aussortiert („Herr Kollege“, „Name: Bitte ausfüllen“)."""
     out = []
     for pat in (_TITLED, _FIELD):
         for m in pat.finditer(text):
-            words = m.group(1).split()
-            while words and words[-1].strip(".,:;").casefold() in _STOP_CF:
-                words.pop()
-            if not words or words[0].strip(".,:;").casefold() in _STOP_CF:
+            parts = [(w.group(), m.start(1) + w.start()) for w in re.finditer(r"\S+", m.group(1))]
+            while parts and parts[-1][0].strip(".,:;").casefold() in _STOP_CF | _ROLES:
+                parts.pop()
+            if not parts or parts[0][0].strip(".,:;").casefold() in _STOP_CF | _ROLES:
                 continue
-            start = m.start(1)
-            val = re.match(r"\s*".join(re.escape(w) for w in words), text[start:]).group().rstrip(" .,;:-")
-            if sum(c.isalpha() for c in val) >= 2:
-                out.append(Finding(val, "PERSON", start, start + len(val)))
+            a, last = parts[0][1], parts[-1]
+            val = text[a:last[1] + len(last[0])].rstrip(" .,;:-")
+            if sum(c.isalpha() for c in val) < 2:
+                continue
+            sure = True
+            if words is not None and words.tagged:
+                ws = words.of(a, a + len(val), text)
+                if ws and not any(t == "NE" for _, t, _ in ws):
+                    # Nach einer Anrede ist auch „Fröhlich“ ein Name. In einem Feld („Name: Siehe Deckblatt“)
+                    # wird Zweifelhaftes nur vorgeschlagen, nicht stillschweigend verworfen.
+                    sure = pat is _TITLED or not (_not_a_name(ws) or _NO_NAME_TAG.match(ws[0][1] or "-"))
+            out.append(Finding(val, "PERSON", a, a + len(val), sure))
     return out
 
 
 def detect(text: str, use_ner: bool = True, include_org: bool = True,
-           extra_terms: list[str] | None = None) -> list[Finding]:
+           extra_terms: list[str] | None = None, scans: list[tuple[int, int]] | None = None) -> list[Finding]:
+    """scans: Textabschnitte (Beginn, Ende) aus der Texterkennung – dort sind Einzelwörter weniger verlässlich."""
     found: list[Finding] = []
     fixed = ocr_digit_fix(text)
     for cat, pat in PATTERNS:
@@ -368,9 +470,12 @@ def detect(text: str, use_ner: bool = True, include_org: bool = True,
                     found.append(Finding(val, cat, start, start + len(val)))
 
     if use_ner:
-        found.extend(_titled_names(text))
+        words = None
         if (nlp := _load_nlp()) is not None:
-            found.extend(_entities(nlp, text, include_org))
+            words = _Words()
+            found.extend(_entities(nlp, text, include_org, scans or [], words))
+        found.extend(_titled_names(text, words))
+        found = _confirm(found)
 
     for term in extra_terms or []:
         term = term.strip()
@@ -379,20 +484,31 @@ def detect(text: str, use_ner: bool = True, include_org: bool = True,
                 found.append(Finding(m.group(), "MANUELL", m.start(), m.end()))
 
     # Nur vollständig enthaltene Treffer entfernen (der längere gewinnt). Teilweise Überlappungen bleiben
-    # beide stehen – sonst bliebe der nicht abgedeckte Rest ungeschwärzt.
-    found.sort(key=lambda f: (f.start, -f.end))
+    # beide stehen – sonst bliebe der nicht abgedeckte Rest ungeschwärzt. Ein bloßer Vorschlag verdrängt nie
+    # einen sicheren Treffer.
+    found.sort(key=lambda f: (f.start, -f.end, not f.sure))
     result: list[Finding] = []
-    last_end = -1
+    last_end = sure_end = -1
     for f in found:
-        if f.end > last_end:
+        if f.end > (sure_end if f.sure else last_end):
             result.append(f)
-            last_end = f.end
+            last_end = max(last_end, f.end)
+            if f.sure:
+                sure_end = max(sure_end, f.end)
     return result
 
 
+def _confirm(found: list[Finding]) -> list[Finding]:
+    """Ein Einzelwort, das anderswo Teil eines sicheren Namens ist („Herr Brenner“ … „Brenner“), ist auch sicher."""
+    names = {w.strip(".,:;").casefold() for f in found if f.sure and f.category in NAME_CATS
+             for w in f.text.split() if len(w) > 2}
+    return [replace(f, sure=True) if not f.sure and f.text.casefold() in names else f for f in found]
+
+
 def unique_terms(findings: list[Finding]) -> list[Finding]:
-    """Ein Eintrag pro (Text, Kategorie) – für die Trefferliste in der GUI."""
+    """Ein Eintrag pro Text – für die Trefferliste in der GUI. Ist er irgendwo sicher, gilt er als sicher."""
     seen: dict[str, Finding] = {}
     for f in findings:
-        seen.setdefault(f.text, f)
+        if f.text not in seen or (f.sure and not seen[f.text].sure):
+            seen[f.text] = f
     return sorted(seen.values(), key=lambda f: (f.category, f.text.lower()))

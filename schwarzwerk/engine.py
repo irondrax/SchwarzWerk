@@ -115,15 +115,19 @@ class Document:
             return self.analysis.signature_terms()
         return list(self.sig_terms)
 
-    def boxes(self, terms: list[str]):
-        return self.analysis.find_boxes(terms) if self.analysis else []
+    def scan_spans(self) -> list[tuple[int, int]]:
+        return self.analysis.scan_spans() if self.is_pdf_like and self.analysis else []
 
-    def redact(self, dst: str, terms: list[str], areas=None, color_of=None, area_color: str = "#000000") -> int:
+    def boxes(self, terms: list[str], cased=()):
+        return self.analysis.find_boxes(terms, cased=cased) if self.analysis else []
+
+    def redact(self, dst: str, terms: list[str], areas=None, color_of=None, area_color: str = "#000000",
+               cased=()) -> int:
         if self.sha256 and file_sha256(self.path) != self.sha256:
             raise DocumentChanged(f"„{Path(self.path).name}“ wurde seit der Analyse verändert.")
         if self.is_pdf_like:
-            return self.analysis.redact(dst, terms, areas, color_of, area_color)
-        return docx_redact.redact(self.path, dst, terms, color_of)
+            return self.analysis.redact(dst, terms, areas, color_of, area_color, cased)
+        return docx_redact.redact(self.path, dst, terms, color_of, cased)
 
 
 def load(path: str, force_ocr: bool = False, progress=None, cached: dict | None = None) -> Document:
@@ -160,13 +164,13 @@ def _same_signatures(an: pdf.Analysis, pics: list) -> bool:
                for (_p, r), (_part, w, h) in zip(an.signatures, pics))
 
 
-def verify(path: str, terms: list[str]) -> list[tuple[str, str]]:
+def verify(path: str, terms: list[str], cased=()) -> list[tuple[str, str]]:
     """Kontrolle nach dem Speichern: (Begriff, Fundort) für alles, was in der Datei noch als Text steht.
     Grenze: Bei Scans wird nur die Textebene geprüft, nicht der Bildinhalt."""
     terms = [t for t in terms if not t.startswith(pdf.SIG_PREFIX)]
     if not terms:
         return []
-    return pdf.leftovers(path, terms) if handler(path) is pdf else docx_redact.leftovers(path, terms)
+    return (pdf if handler(path) is pdf else docx_redact).leftovers(path, terms, cased)
 
 
 def extract_text(path: str, force_ocr: bool = False) -> str:

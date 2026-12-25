@@ -463,7 +463,7 @@ class FindingsTree(QTreeWidget):
         super().leaveEvent(e)
 
     def populate(self, findings: dict[str, str], checked: dict[str, bool], groups_on: dict[str, bool],
-                 stats: dict[str, tuple[int, list[int]]], contexts: dict[str, str]):
+                 stats: dict[str, tuple[int, list[int]]], contexts: dict[str, str], unsure=()):
         self.blockSignals(True)
         scroll = self.verticalScrollBar().value()
         keep = self.current_term()  # Auswahl erhalten -> Tastatursteuerung bleibt an derselben Stelle
@@ -477,7 +477,7 @@ class FindingsTree(QTreeWidget):
         for g, terms in buckets.items():
             if g == MANUAL_GROUP and not terms:
                 continue
-            terms = sorted(terms, key=str.casefold)
+            terms = sorted(terms, key=lambda t: (t in unsure, t.casefold()))  # unsichere ans Ende
             shown = [t for t in terms if f in t.casefold()]
             top = QTreeWidgetItem([f"{g}", str(len(terms))])
             top.setData(0, ROLE_GROUP, g)
@@ -501,7 +501,7 @@ class FindingsTree(QTreeWidget):
             self.addTopLevelItem(top)
             for t in shown:
                 n, pages = stats.get(t, (0, []))
-                ch = QTreeWidgetItem([t, str(n) if n else "–"])
+                ch = QTreeWidgetItem([f"{t}  ?" if t in unsure else t, str(n) if n else "–"])
                 ch.setData(0, ROLE_TERM, t)
                 ch.setFlags(ch.flags() | Qt.ItemIsUserCheckable)
                 ch.setCheckState(0, Qt.Checked if checked.get(t) else Qt.Unchecked)
@@ -513,6 +513,9 @@ class FindingsTree(QTreeWidget):
                     tip += f"\nSeite(n): {', '.join(str(p + 1) for p in pages[:12])}"
                 else:
                     tip += "\nNicht als ganzes Wort auf den Seiten gefunden"
+                if t in unsure:
+                    ch.setForeground(0, QColor(theme.colors()["muted"]))
+                    tip += "\nUnsicher: wahrscheinlich kein Name. Haken setzen, um zu schwärzen."
                 if t in contexts:
                     tip += f"\n\n… {contexts[t]} …"
                 ch.setToolTip(0, tip)

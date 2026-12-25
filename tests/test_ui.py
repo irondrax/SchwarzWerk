@@ -524,3 +524,48 @@ def test_missing_ocr_data_is_reported(win, tmp_path, monkeypatch):
     assert doc.analysis.unread == [0]
     win._warn_unread(doc)
     assert seen == ["Scan nicht gelesen"]
+
+
+# ------------------------------------------------------------------ 0.8.5 unsichere Treffer
+def _with_unsure(win):
+    F = detect.Finding
+    win._set_findings([F("Max Mustermann", "PERSON"), F("Telefon", "ORT", sure=False)])
+    win.checked.pop("Telefon", None)
+    win.checked["Telefon"] = False
+    win._recompute_boxes()
+    win.refresh()
+
+
+def test_uncertain_hits_are_shown_but_not_redacted(win):
+    win.checked.clear()
+    win._set_findings([detect.Finding("Max Mustermann", "PERSON"), detect.Finding("Telefon", "ORT", sure=False)])
+    win._recompute_boxes()
+    win.refresh()
+    assert win.active_terms() == ["Max Mustermann"]
+    assert any(b.term == "Telefon" for b in win.boxes_all)      # gestrichelt auf der Seite sichtbar
+    assert _term_item(win, "Telefon").text(0).endswith("?")
+    assert not win.unsure_hint.isHidden() and "1" in win.unsure_hint.text()
+    win.accept_unsure()
+    assert "Telefon" in win.active_terms() and win.unsure_hint.isHidden()
+    win.undo()
+    assert "Telefon" not in win.active_terms()
+
+
+def test_save_asks_once_about_uncertain_hits(win, tmp_path, monkeypatch):
+    from schwarzwerk import app as appmod
+    asked = []
+    monkeypatch.setattr(appmod, "yes_no", lambda _p, title, text, **k: asked.append(title) and False)
+    _with_unsure(win)
+    assert _save_to(win, monkeypatch, tmp_path / "o.pdf") is False and asked == ["Unsichere Treffer"]
+    assert _save_to(win, monkeypatch, tmp_path / "o.pdf") is True and len(asked) == 1
+    with fitz.open(tmp_path / "o.pdf") as d:
+        assert "Telefon" in d[0].get_text() and "Mustermann" not in d[0].get_text()
+
+
+def test_uncertain_marks_survive_saved_state(win):
+    from schwarzwerk import session
+    _with_unsure(win)
+    data = session.build(win)
+    win.unsure = set()
+    session.apply(win, data)
+    assert win.unsure == {"Telefon"} and win.checked["Telefon"] is False

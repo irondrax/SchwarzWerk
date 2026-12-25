@@ -182,6 +182,14 @@ def _contains(word: str, tok: str) -> bool:
     return re.search(r"(?<!\w)" + re.escape(tok) + r"(?!\w)", word) is not None
 
 
+def _upper_at(text: str, tok: str) -> bool:
+    """Beginnt tok im Dokumentwort mit einem Großbuchstaben? Bei getrennten Wörtern zählt der erste Buchstabe."""
+    hits = [m.start() for m in re.finditer(r"(?<!\w)" + re.escape(tok) + r"(?!\w)", text, re.IGNORECASE)]
+    if hits:
+        return any(text[i].isupper() for i in hits)
+    return next((c.isupper() for c in text if c.isalpha()), True)
+
+
 def _ends(word: str, tok: str) -> bool:
     """Wort endet mit tok, davor steht eine Wortgrenze („name:lukas“ – „lukas“)."""
     return word == tok or (word.endswith(tok) and _SPLIT.fullmatch(word[-len(tok) - 1]) is not None)
@@ -305,11 +313,21 @@ class Analysis:
     def ocr_used(self) -> bool:
         return any(p.ocr for p in self.pages)
 
+    def scan_spans(self) -> list[tuple[int, int]]:
+        """Abschnitte von text, die aus der Texterkennung stammen."""
+        out, pos = [], 0
+        for p in self.pages:
+            if p.ocr:
+                out.append((pos, pos + len(p.text) + 1))
+            pos += len(p.text) + 1
+        return out
+
     # ---------- Fundstellen ----------
-    def find_boxes(self, terms: list[str], color_of=None) -> list[Box]:
+    def find_boxes(self, terms: list[str], color_of=None, cased=()) -> list[Box]:
         """Nur vollständige Wörter/Wortfolgen – niemals Buchstaben mitten in einem Wort.
         Ohne Leerzeichen Angehängtes („Name:Lukas Brenner“, „Tel:0171/123456“) zählt als Wortgrenze;
-        geschwärzt wird dann das ganze zusammengeschriebene Wort."""
+        geschwärzt wird dann das ganze zusammengeschriebene Wort.
+        cased: Begriffe, die nur großgeschrieben zählen („Lang“, nicht „lang“)."""
         boxes: list[Box] = []
         terms = sorted({t.strip() for t in terms if t.strip()}, key=len, reverse=True)
         # Einzelne Satzzeichen („Müller & Söhne“) stehen nicht in der Wortliste und zählen nicht mit
@@ -340,6 +358,8 @@ class Analysis:
                         ok = span == toks or (len(toks[0]) >= 3 and _contains(span[0], toks[0]))
                     else:
                         ok = (span[1:-1] == toks[1:-1] and _ends(span[0], toks[0]) and _starts(span[-1], toks[-1]))
+                    if ok and term in cased and not _upper_at(page.words[seq[pos]].text, toks[0]):
+                        continue
                     # Teilweise Überlappung mit einem anderen Treffer ist erlaubt, sonst bliebe ein Rest stehen
                     if ok and not used.issuperset(range(pos, pos + n)):
                         hits.append(list(range(pos, pos + n)))
@@ -372,8 +392,8 @@ class Analysis:
 
     # ---------- Schwärzen ----------
     def redact(self, dst: str, terms: list[str], areas: list[tuple[int, fitz.Rect]] | None = None,
-               color_of=None, area_color: str = "#000000") -> int:
-        boxes = self.find_boxes(terms, color_of)
+               color_of=None, area_color: str = "#000000", cased=()) -> int:
+        boxes = self.find_boxes(terms, color_of, cased)
         for pno, rect in areas or []:
             boxes.append(Box(pno, fitz.Rect(rect), "Bereich", area_color))
         area_pages: dict[int, list] = {}
@@ -477,7 +497,7 @@ def clean_hidden(doc, terms: list[str]) -> list[str]:
     return [f"{k}: {v}" for k, v in done.items()]
 
 
-def leftovers(path: str, terms: list[str]) -> list[tuple[str, str]]:
+def leftovers(path: str, terms: list[str], cased=()) -> list[tuple[str, str]]:
     """Kontrolle einer gespeicherten PDF: (Begriff, Fundort) für Begriffe, die noch im Text stehen. Sucht bewusst
     großzügiger als die Schwärzung selbst (Leerzeichen und Trennstriche am Zeilenende sind egal)."""
     pats = []
@@ -489,7 +509,7 @@ def leftovers(path: str, terms: list[str]) -> list[tuple[str, str]]:
     def check(text, where):
         if text:
             for t, pat in pats:
-                if t not in found and pat.search(text):
+                if t not in found and any(t not in cased or m.group()[0].isupper() for m in pat.finditer(text)):
                     found[t] = where
 
     with fitz.open(path) as doc:

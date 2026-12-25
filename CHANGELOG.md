@@ -1,5 +1,19 @@
 # Änderungen
 
+## 0.8.5 (Hotfix)
+**Deutlich weniger falsche Schwärzungen.**
+- „Name: Bitte ausfüllen“, „Herr Kollege“ und Ähnliches gelten nicht mehr als Name.
+- Vergilbte oder verrauschte Scans: keine Fantasiewörter mehr durch die Erkennung farbiger Schrift.
+- „Herr Lang“ schwärzt nicht mehr „nicht lang“: Einzelne Namen, Orte und Organisationen zählen nur großgeschrieben.
+  Eigene Begriffe gelten weiter unabhängig von der Schreibweise.
+- Neu: **Unsichere Treffer** stehen mit „?“ in der Liste, werden aber **nicht geschwärzt**. Mit „Alle schwärzen“ oder
+  dem Haken lassen sie sich übernehmen; vor dem Speichern fragt das Programm einmal nach. Bitte kurz durchsehen.
+- Neu: **Fachwörterbuch** für schulische, psychologische und medizinische Berichte (Testverfahren, Medikamente,
+  Diagnosen, Therapie- und Schulbegriffe). „Heidelberger Rechentest“ oder „Turm von London“ gelten nicht als Ort.
+  Begriffe, die auch Nachnamen sind („Romberg“, „Vojta“), werden als unsicher angezeigt.
+- Bereits gespeicherte Bearbeitungsstände behalten ihre Haken. Für die neuen Regeln beim Öffnen „Neu beginnen“ wählen.
+- Nachnamen mit Sonderzeichen („Dvořák“, „Şahin“) werden nach einer Anrede vollständig erkannt.
+
 ## 0.8.4 (Hotfix)
 **Wichtig: schließt Fälle, in denen Daten ungeschwärzt blieben.** Bereits geschwärzte Dateien, auf die einer der Punkte
 zutrifft, bitte noch einmal prüfen.

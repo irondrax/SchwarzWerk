@@ -137,7 +137,8 @@ def _norm(text: str) -> str:
 class _Matcher:
     """Findet alle Begriffe, auch wenn sie sich teilweise überlappen (sonst bliebe ein Rest stehen)."""
 
-    def __init__(self, terms: list[str]):
+    def __init__(self, terms: list[str], cased=()):
+        self.cased = {t.strip() for t in cased}  # zählen nur großgeschrieben („Lang“, nicht „lang“)
         self.any = build_pattern(terms)
         self.single = [(t, build_pattern([t])) for t in sorted({t.strip() for t in terms if t.strip()},
                                                                key=len, reverse=True)]
@@ -149,6 +150,8 @@ class _Matcher:
         out: list[tuple[int, int, str]] = []
         for term, pat in self.single:
             for m in pat.finditer(text):
+                if term in self.cased and not m.group()[0].isupper():
+                    continue
                 if not any(a <= m.start() and m.end() <= b for a, b, _ in out):
                     out.append((m.start(), m.end(), term))
         return out
@@ -327,10 +330,10 @@ def _clean_package(doc, matcher: _Matcher) -> None:
         _store(part)
 
 
-def redact(src: str, dst: str, terms: list[str], color_of=None) -> int:
+def redact(src: str, dst: str, terms: list[str], color_of=None, cased=()) -> int:
     doc = docx.Document(src)
     count = redact_signatures(doc, terms, color_of)
-    matcher = _Matcher(terms)
+    matcher = _Matcher(terms, cased)
     for part, root in _xml_parts(doc):
         for p in list(root.iter(W_P)):
             count += _redact_segments(_streams(p), matcher, color_of)
@@ -349,11 +352,11 @@ def redact(src: str, dst: str, terms: list[str], color_of=None) -> int:
     return count
 
 
-def leftovers(path: str, terms: list[str]) -> list[tuple[str, str]]:
+def leftovers(path: str, terms: list[str], cased=()) -> list[tuple[str, str]]:
     """Kontrolle einer gespeicherten Datei: (Begriff, Fundort) für jeden Begriff, der noch lesbar ist.
     Durchsucht wird jeder XML-Teil der Datei, auch eingebettete Office-Dateien."""
     import zipfile
-    matcher = _Matcher(terms)
+    matcher = _Matcher(terms, cased)
     found: dict[str, str] = {}
 
     def check(text: str, where: str):
