@@ -226,14 +226,14 @@ def tool(text: str, tip: str, slot=None, checkable=False, icon: str | None = Non
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.settings = QSettings("SchwarzWerk", "SchwarzWerk")
+        self.settings = QSettings("SchwarzWerk", "SchwarzWerk")   # alter Name: sonst wären die Einstellungen weg
         self.opts = {
             "ner": self.settings.value("ner", True, type=bool),
             "ocr": self.settings.value("ocr", False, type=bool),
             "theme": self.settings.value("theme", "system", type=str),
             "recent": self.settings.value("remember_recent", True, type=bool),
         }
-        self.setWindowTitle("SchwarzWerk")
+        self.setWindowTitle("SchwärzWerk")
         self.setWindowIcon(theme.app_icon())
         self.resize(1360, 860)
         self.setAcceptDrops(True)
@@ -277,12 +277,15 @@ class MainWindow(QMainWindow):
         self.welcome = WelcomePage()
         self.welcome.openRequested.connect(self.open_dialog)
         self.welcome.recentChosen.connect(self.load)
+        self.welcome.resumeRequested.connect(self.resume_recent)
+        self.welcome.projectRequested.connect(self.open_project_dialog)
         self.welcome.recentRemove.connect(self._remove_recent)
         self.welcome.recentClear.connect(self._clear_recent)
         self.welcome.sessionRemove.connect(self._delete_session)
         self.pages = QStackedWidget()
         self.pages.addWidget(self.welcome)
         self.pages.addWidget(self.workspace)
+        self.pages.currentChanged.connect(lambda _: self._header_mode())
 
         central = QWidget()
         lay = QVBoxLayout(central)
@@ -302,6 +305,7 @@ class MainWindow(QMainWindow):
         self._restore_geometry()
         self._refresh_recent()
         self._update_actions()
+        self._header_mode()
 
     # ================================================================ Aufbau
     def _build_header(self):
@@ -350,6 +354,27 @@ class MainWindow(QMainWindow):
             h.addWidget(w)
         h.addSpacing(8)
         h.addWidget(self.save_btn)
+
+    def _header_mode(self):
+        """Startseite: nur das Nötige, mit Beschriftung. Mit Dokument: alle Werkzeuge als Symbole."""
+        start = self.pages.currentWidget() is self.welcome
+        for w in (self.steps, self.file_label, self.home_btn, self.open_btn, self.state_btn, self.upd_btn, self.save_btn):
+            w.setVisible(not start)
+        # die gerade nicht sichtbare Seite soll die Mindestbreite des Fensters nicht bestimmen
+        from PySide6.QtWidgets import QSizePolicy
+        for page in (self.welcome, self.workspace):
+            pol = QSizePolicy.Expanding if page is self.pages.currentWidget() else QSizePolicy.Ignored
+            page.setSizePolicy(pol, pol)
+        self.theme_btn.setText("Hell" if theme.is_dark() else "Dunkel")
+        self.settings_btn.setText("Einstellungen")
+        self.help_btn.setText("Hilfe")
+        for b in (self.theme_btn, self.settings_btn, self.help_btn):
+            b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if start else Qt.ToolButtonIconOnly)
+            b.setObjectName("HeaderText" if start else "")
+            b.setMinimumSize(0 if start else 38, 34)
+            b.setMaximumSize(16777215 if start else 38, 34)
+            b.style().unpolish(b)
+            b.style().polish(b)
 
     def _build_workspace(self):
         # --- Ansicht ---
@@ -564,7 +589,7 @@ class MainWindow(QMainWindow):
     def check_updates(self):
         if not yes_no(
                 self, "Nach Updates suchen",
-                "SchwarzWerk fragt jetzt bei GitHub (github.com) nach einer neuen Version.\n"
+                "SchwärzWerk fragt jetzt bei GitHub (github.com) nach einer neuen Version.\n"
                 "Dabei werden KEINE Dokumente oder Inhalte übertragen.\n\nFortfahren?"):
             return
         self.upd_btn.setEnabled(False)
@@ -595,7 +620,7 @@ class MainWindow(QMainWindow):
         if not yes_no(self, "Update verfügbar",
                       f"Version {info.version} ist verfügbar (installiert: {__version__}).\n\n"
                       f"{info.notes[:800]}\n\nJetzt herunterladen und installieren? "
-                      "SchwarzWerk wird dazu neu gestartet."):
+                      "SchwärzWerk wird dazu neu gestartet."):
             return
         self.upd_btn.setEnabled(False)
         self.status.showMessage("Update wird installiert …")
@@ -649,6 +674,8 @@ class MainWindow(QMainWindow):
             self.reanalyze()
         elif self.doc and old["ner"] != self.opts["ner"]:
             self.redetect()
+        if dlg.update_requested:
+            self.check_updates()
 
     def apply_theme(self):
         """Design anwenden und ALLES Farbabhängige neu zeichnen (Symbole, Logo, Schriftzug, Hinweise)."""
@@ -666,6 +693,7 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(theme.app_icon())
         self.wordmark.update()
         self.welcome.retheme()
+        self._header_mode()
         if self.view.page_pixmaps:
             self.thumbs.set_pages(self.view.page_pixmaps)
         self.steps.set_step(self._step)
@@ -688,8 +716,8 @@ class MainWindow(QMainWindow):
             self.apply_theme()
 
     def show_help(self):
-        QMessageBox.about(self, "SchwarzWerk – Hilfe",
-                          f"<h3>SchwarzWerk {__version__}</h3>"
+        QMessageBox.about(self, "SchwärzWerk – Hilfe",
+                          f"<h3>SchwärzWerk {__version__}</h3>"
                           "<p><b>So geht's:</b> 1. Dokument öffnen · 2. Treffer prüfen – Balken anklicken, "
                           "Kategorien filtern, eigene Begriffe oder Bereiche ergänzen · 3. Geschwärzt speichern.</p>"
                           "<p>Geschwärzt werden immer nur ganze Wörter. Text und Bildinhalt unter den Balken "
@@ -793,7 +821,7 @@ class MainWindow(QMainWindow):
         self.thumbs.clear()
         self.file_label.clear()
         self.home_btn.setEnabled(False)
-        self.setWindowTitle("SchwarzWerk")
+        self.setWindowTitle("SchwärzWerk")
         self._refresh_recent()
         self._update_actions()
 
@@ -1012,6 +1040,16 @@ class MainWindow(QMainWindow):
         if path:
             self.load(path)
 
+    def open_project_dialog(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Gespeicherten Arbeitsstand öffnen", "",
+                                              f"Arbeitsstand (*{session.PROJECT_EXT})")
+        if path:
+            self.load(path)
+
+    def resume_recent(self, path: str):
+        """„Fortsetzen“ auf der Startseite: gemerkten Stand ohne weitere Rückfrage laden."""
+        self.load(path, resume=session.load_auto(path))
+
     def _open_project(self, proj: str):
         """Projektdatei (*.swproj): zugehöriges Dokument laden und den Stand anwenden."""
         try:
@@ -1082,7 +1120,7 @@ class MainWindow(QMainWindow):
         self.summary.clear()
         self.pages.setCurrentWidget(self.workspace)
         self.file_label.setText(Path(path).name)
-        self.setWindowTitle(f"{Path(path).name} – SchwarzWerk")
+        self.setWindowTitle(f"{Path(path).name} – SchwärzWerk")
         self.home_btn.setEnabled(True)
         self._remember(path)
         if h is pdf:  # sofort originalgetreu anzeigen – Analyse/OCR läuft im Hintergrund
@@ -1647,7 +1685,8 @@ def main():
     sys.argv = [a for a in sys.argv if a != "--ohne-hotfix"]
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
-    app.setApplicationName("SchwarzWerk")
+    app.setApplicationName("SchwarzWerk")   # technischer Name (Ordner, Einstellungen, Updates) bleibt unverändert
+    app.setApplicationDisplayName("SchwärzWerk")
     app.setWindowIcon(theme.app_icon())
     theme.apply(app, QSettings("SchwarzWerk", "SchwarzWerk").value("theme", "system", type=str))
     detect.preload()

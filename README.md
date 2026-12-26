@@ -1,4 +1,4 @@
-# SchwarzWerk
+# SchwärzWerk
 
 Windows-Programm zum **lokalen Schwärzen** personenbezogener Daten in PDF- und Word-Dokumenten (.docx)
 sowie in **gescannten Dokumenten** (Scan-PDFs, JPG, PNG, TIFF).
@@ -91,4 +91,4 @@ Lokal testen: `python tools/make_hotfix.py`.
 Button **„🔄 Updates“**: fragt – nur auf Knopfdruck und nach Bestätigung – bei GitHub nach einer neuen Version.
 Es werden dabei keine Dokumente oder Inhalte übertragen; die Netzwerksperre gibt ausschließlich die
 GitHub-Server (und ggf. den System-Proxy) frei, und nur für die Dauer der Prüfung.
-Das Update wird per SHA-256-Prüfsumme kontrolliert, danach ersetzt SchwarzWerk seine Dateien und startet neu.
+Das Update wird per SHA-256-Prüfsumme kontrolliert, danach ersetzt SchwärzWerk seine Dateien und startet neu.

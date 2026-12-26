@@ -1,5 +1,14 @@
 # Änderungen
 
+## 0.8.7 (Hotfix)
+- **Neuer Name: SchwärzWerk**, mit neuem Schriftzug. Im dunklen Design ist der Balken weiß, damit er sichtbar bleibt.
+  Programmdatei, Ordner und Downloads heißen technisch weiter „SchwarzWerk“, damit Updates und gemerkte Stände
+  funktionieren.
+- **Neues Startfenster:** links ein neues Dokument, rechts „Weiterarbeiten“ und die zuletzt geöffneten Dateien. Beim
+  ersten Start stehen dort die drei Schritte. Nur noch beschriftete Knöpfe; die übrigen erscheinen mit dem Dokument.
+- „Fortsetzen“ lädt den gemerkten Stand ohne Rückfrage. Gespeicherte Arbeitsstände lassen sich direkt öffnen.
+- „Nach Updates suchen“ steht jetzt auch in den Einstellungen.
+
 ## 0.8.6 (Hotfix)
 - **Geschwärzte Scans sind nicht mehr um ein Mehrfaches größer als das Original.** Die geschwärzten Seitenbilder werden
   wieder so stark komprimiert wie vorher. Bereits gespeicherte Dateien ändern sich nicht; bei Bedarf neu speichern.

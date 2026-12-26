@@ -23,7 +23,7 @@ def _allowed() -> bool:
 
 
 def _err():
-    raise NetworkBlockedError("SchwarzWerk arbeitet offline – Netzwerkzugriff ist gesperrt.")
+    raise NetworkBlockedError("SchwärzWerk arbeitet offline – Netzwerkzugriff ist gesperrt.")
 
 
 def _proxy_hosts() -> set[str]:

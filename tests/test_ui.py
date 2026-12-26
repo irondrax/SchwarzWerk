@@ -238,8 +238,13 @@ def test_wordmark_colors_light_and_dark(app):
         white = any(c.lightness() > 235 for c in cols)
         return red, black, white
 
-    assert render("light") == (True, True, False)   # hell: „Schwarz“ schwarz, „Werk“ rot
-    assert render("dark") == (True, False, True)    # dunkel: „Schwarz“ weiß, „Werk“ rot, kein Rand
+    assert render("light") == (True, True, True)    # hell: weiße Schrift im schwarzen Balken, „Werk“ rot
+    assert render("dark") == (True, True, True)     # dunkel: schwarze Schrift im weißen Balken, „Werk“ rot
+    w = Wordmark(40)
+    w.resize(w.sizeHint())
+    for mode, corner in (("light", False), ("dark", True)):      # der Balken hebt sich vom Hintergrund ab
+        theme.apply(app, mode)
+        assert (w.grab().toImage().pixelColor(w.width() // 4, 5).lightness() > 200) is corner
     theme.apply(app, "light")
 
 
@@ -569,3 +574,75 @@ def test_uncertain_marks_survive_saved_state(win):
     win.unsure = set()
     session.apply(win, data)
     assert win.unsure == {"Telefon"} and win.checked["Telefon"] is False
+
+
+# ------------------------------------------------------------------ 0.8.7 Startseite
+def _files(tmp_path, *names):
+    out = []
+    for n in names:
+        (tmp_path / n).write_bytes(b"x")
+        out.append(str(tmp_path / n))
+    return out
+
+
+def test_start_page_first_run_shows_steps(app):
+    from schwarzwerk.widgets import WelcomePage
+    w = WelcomePage()
+    w.set_recent([])
+    assert not w.steps.isHidden() and w.recent.isHidden() and w.card.isHidden() and w.clear_btn.isHidden()
+
+
+def test_start_page_continue_card(app, tmp_path):
+    from schwarzwerk.widgets import WelcomePage
+    a, b, c = _files(tmp_path, "a.pdf", "b.docx", "c.jpg")
+    w = WelcomePage()
+    w.set_recent([a, b, c], {}, {b: "Stand gemerkt heute 14:32 · 23 Treffer"})
+    assert w.steps.isHidden() and not w.card.isHidden()
+    assert w.card.name.text() == "b.docx" and w.card.note.text() == "Stand gemerkt heute 14:32, 23 Treffer"
+    assert w.recent.count() == 2                                 # b steht nur in der Karte
+    got = []
+    w.resumeRequested.connect(got.append)
+    w.card.btn.click()
+    assert got == [b]
+    w.set_recent([b], {}, {b: "x"})                              # nur ein Eintrag: Liste leeren bleibt erreichbar
+    assert w.recent_label.isHidden() and not w.clear_btn.isHidden()
+
+
+def test_header_shows_only_needed_buttons_on_start(app, tmp_path):
+    from schwarzwerk import app as appmod
+    w = appmod.MainWindow()
+    assert w.save_btn.isHidden() and w.open_btn.isHidden() and w.upd_btn.isHidden()
+    assert w.help_btn.text() == "Hilfe" and w.windowTitle() == "SchwärzWerk"
+    w.pages.setCurrentWidget(w.workspace)
+    assert not w.save_btn.isHidden() and not w.upd_btn.isHidden()
+    w.pages.setCurrentWidget(w.welcome)
+    assert w.save_btn.isHidden()
+    w._force_close = True
+    w.close()
+
+
+def test_resume_from_start_page_does_not_ask(win, monkeypatch):
+    from schwarzwerk import app as appmod, session
+    path = win.path
+    win.set_term("Max Mustermann", False) if "Max Mustermann" in win.findings else None
+    win.remember_state()
+    assert session.load_auto(path)
+    checked = dict(win.checked)
+    win.dirty = False
+    monkeypatch.setattr(appmod, "yes_no", lambda *a, **k: True)
+    win.go_home()
+    monkeypatch.setattr(appmod, "yes_no", lambda *a, **k: pytest.fail("unnötige Rückfrage"))
+    win.resume_recent(path)
+    import time
+    from PySide6.QtWidgets import QApplication
+    end = time.time() + 40
+    while (win.doc is None or win.worker.isRunning()) and time.time() < end:
+        QApplication.processEvents()
+    assert win.doc is not None and win.checked == checked
+
+
+def test_technical_names_unchanged():
+    """Der Updater älterer Versionen sucht genau diese Namen; gemerkte Stände liegen im alten Ordner."""
+    from schwarzwerk import session, updater
+    assert updater.ASSET == "SchwarzWerk-Hotfix.zip" and updater.REPO == "irondrax/SchwarzWerk"
+    assert "SchwarzWerk" in str(session.__file__) or "SchwarzWerk" in session.__doc__

@@ -26,72 +26,55 @@ GROUP_HINT = {
 
 
 class Wordmark(QWidget):
-    """Logo-Schriftzug „SchwarzWerk“: „Werk“ immer in Markenrot #E1394F; „Schwarz“ schwarz im hellen Design,
-    weiß im Dunkelmodus (lesbar auf dunklem Grund). Wird als Pfad gemalt (scharf in jeder Größe)."""
+    """Schriftzug „SchwärzWerk“: „Schwärz“ steht wie geschwärzt in einem Balken, „Werk“ immer in Markenrot #E1394F.
+    Hell: schwarzer Balken, weiße Schrift. Dunkel: umgekehrt, damit der Balken sichtbar bleibt."""
 
-    def __init__(self, px: int = 20, subtitle: bool = False, align=Qt.AlignLeft, parent=None):
+    def __init__(self, px: int = 20, parent=None):
         super().__init__(parent)
-        self.px, self.subtitle, self.align = px, subtitle, align
-        self.setAccessibleName("SchwarzWerk")
+        self.px = px
+        self.setAccessibleName("SchwärzWerk")
 
     def _font(self):
         from PySide6.QtGui import QFont
         f = QFont()
         f.setFamilies(["Segoe UI Variable Display", "Segoe UI", "Inter", "DejaVu Sans"])
         f.setPixelSize(self.px)
-        f.setWeight(QFont.Black if self.px >= 24 else QFont.Bold)
+        f.setWeight(QFont.Bold)
         return f
 
-    def _sub_font(self):
-        from PySide6.QtGui import QFont
-        f = QFont()
-        f.setFamilies(["Segoe UI Variable Text", "Segoe UI", "Inter", "DejaVu Sans"])
-        f.setPixelSize(max(9, round(self.px * 0.32)))
-        f.setLetterSpacing(QFont.AbsoluteSpacing, max(1.0, self.px * 0.08))
-        f.setWeight(QFont.DemiBold)
-        return f
+    def _layout(self):
+        """(Schriftmaße, Balken, Grundlinie, Beginn von „Werk“, Gesamtbreite)"""
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QFontMetricsF
+        fm = QFontMetricsF(self._font())
+        pad_x, pad_y = self.px * 0.30, self.px * 0.30
+        box = QRectF(1, 1, fm.horizontalAdvance("Schwärz") + 2 * pad_x, fm.capHeight() + 2 * pad_y)
+        werk = box.right() + self.px * 0.14
+        return fm, box, box.bottom() - pad_y, werk, werk + fm.horizontalAdvance("Werk") + 2
 
     def sizeHint(self):
-        from PySide6.QtGui import QFontMetrics
-        fm = QFontMetrics(self._font())
-        w = fm.horizontalAdvance("SchwarzWerk") + 6
-        h = fm.height() + 4
-        if self.subtitle:
-            sfm = QFontMetrics(self._sub_font())
-            w = max(w, sfm.horizontalAdvance("DOKUMENTENSCHWÄRZUNG") + 6)
-            h += sfm.height() + 2
-        return QSize(w, h)
+        _, box, _, _, w = self._layout()
+        return QSize(round(w + 0.5), round(box.bottom() + 1.5))
 
     def minimumSizeHint(self):
         return self.sizeHint()
 
     def paintEvent(self, _e):
-        from PySide6.QtGui import QFontMetrics, QPainter, QPainterPath
+        from PySide6.QtGui import QPainter, QPainterPath
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        font = self._font()
-        fm = QFontMetrics(font)
-        total = fm.horizontalAdvance("SchwarzWerk")
-        x = 3 if not (self.align & Qt.AlignHCenter) else (self.width() - total) / 2
-        y = 2 + fm.ascent()
-        black = QPainterPath()
-        black.addText(x, y, font, "Schwarz")
-        red = QPainterPath()
-        red.addText(x + fm.horizontalAdvance("Schwarz"), y, font, "Werk")
+        _, box, y, werk, _ = self._layout()
+        p.translate(0, max(0.0, (self.height() - box.bottom() - 1) / 2))
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#ffffff" if theme.is_dark() else theme.BRAND_BLACK))
-        p.drawPath(black)
-        p.setBrush(QColor(theme.ACCENT))
-        p.drawPath(red)
-        if self.subtitle:
-            sf = self._sub_font()
-            sfm = QFontMetrics(sf)
-            text = "DOKUMENTENSCHWÄRZUNG"
-            sw = sfm.horizontalAdvance(text)
-            sx = 3 if not (self.align & Qt.AlignHCenter) else (self.width() - sw) / 2
-            p.setFont(sf)
-            p.setPen(QColor(theme.colors()["muted"]))
-            p.drawText(round(sx), round(y + fm.descent() + 2 + sfm.ascent()), text)
+        dark = theme.is_dark()
+        p.setBrush(QColor("#ffffff" if dark else theme.BRAND_BLACK))
+        p.drawRoundedRect(box, self.px * 0.16, self.px * 0.16)
+        for text, x, color in (("Schwärz", box.left() + self.px * 0.30, theme.BRAND_BLACK if dark else "#ffffff"),
+                               ("Werk", werk, theme.ACCENT)):
+            path = QPainterPath()
+            path.addText(x, y, self._font(), text)
+            p.setBrush(QColor(color))
+            p.drawPath(path)
         p.end()
 
 
@@ -134,6 +117,40 @@ def color_dot(color: str, size: int = 10) -> QIcon:
 
 
 # ---------------------------------------------------------------- Startbildschirm
+class ElideLabel(QLabel):
+    """Einzeilig; zu lange Texte werden mit … gekürzt."""
+
+    def minimumSizeHint(self):
+        return QSize(40, super().minimumSizeHint().height())
+
+    def paintEvent(self, _e):
+        from PySide6.QtGui import QPainter
+        p = QPainter(self)
+        p.setPen(self.palette().color(self.foregroundRole()))
+        p.setFont(self.font())
+        text = self.fontMetrics().elidedText(self.text(), Qt.ElideMiddle, self.width())
+        p.drawText(self.rect(), Qt.AlignLeft | Qt.AlignVCenter, text)
+        p.end()
+
+
+def file_chip(path: str, bg: str, fg: str) -> QLabel:
+    """Blatt mit Dateityp (PDF, DOCX, JPG …) – bewusst keine Vorschau des Inhalts."""
+    lab = QLabel(Path(path).suffix.lstrip(".").upper()[:4])
+    lab.setFixedSize(38, 44)
+    lab.setAlignment(Qt.AlignHCenter | Qt.AlignBottom)
+    lab.setStyleSheet(f"background:{bg}; color:{fg}; font-size:8pt; font-weight:700; padding-bottom:5px;"
+                      "border-radius:3px; border-top-right-radius:11px;")
+    return lab
+
+
+def _file_menu(parent, path: str, has_session: bool, remove, forget, pos):
+    m = QMenu(parent)
+    m.addAction(theme.make_icon("close", 16), "Aus Liste entfernen", lambda: remove(path))
+    if has_session:
+        m.addAction(theme.make_icon("trash", 16), "Gemerkten Stand löschen", lambda: forget(path))
+    m.exec(pos)
+
+
 class RecentList(QListWidget):
     """Liste „Zuletzt geöffnet“: Entf oder Rechtsklick entfernt einen Eintrag."""
     removeRequested = Signal(str)
@@ -148,97 +165,204 @@ class RecentList(QListWidget):
 
     def contextMenuEvent(self, e):
         it = self.itemAt(e.pos())
-        if it is None:
-            return
-        m = QMenu(self)
-        m.addAction(theme.make_icon("close", 16), "Aus Liste entfernen",
-                    lambda: self.removeRequested.emit(it.data(Qt.UserRole)))
-        if it.data(Qt.UserRole) in self.has_session:
-            m.addAction(theme.make_icon("trash", 16), "Gemerkten Stand löschen",
-                        lambda: self.sessionRemove.emit(it.data(Qt.UserRole)))
-        m.exec(e.globalPos())
+        if it is not None:
+            path = it.data(Qt.UserRole)
+            _file_menu(self, path, path in self.has_session, self.removeRequested.emit, self.sessionRemove.emit,
+                       e.globalPos())
+
+
+class DropZone(QFrame):
+    """Ablagefläche; ein Klick irgendwo darauf öffnet die Dateiauswahl."""
+    clicked = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("DropZone")
+        self.setCursor(Qt.PointingHandCursor)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+
+
+class ContinueCard(QFrame):
+    """Das zuletzt bearbeitete Dokument mit gemerktem Stand."""
+    resumeRequested = Signal(str)
+    removeRequested = Signal(str)
+    sessionRemove = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("Continue")
+        self.path = ""
+        self.row = QHBoxLayout(self)
+        self.row.setContentsMargins(18, 16, 18, 16)
+        self.row.setSpacing(16)
+        self.chip = QLabel()
+        self.name = ElideLabel()
+        self.name.setObjectName("ContinueName")
+        self.note = ElideLabel()
+        texts = QVBoxLayout()
+        texts.setSpacing(3)
+        texts.addWidget(self.name)
+        texts.addWidget(self.note)
+        self.btn = QPushButton("Fortsetzen")
+        self.btn.setObjectName("Primary")
+        self.btn.clicked.connect(lambda: self.resumeRequested.emit(self.path))
+        self.row.addWidget(self.chip)
+        self.row.addLayout(texts, 1)
+        self.row.addWidget(self.btn)
+
+    def set_file(self, path: str, note: str):
+        self.path = path
+        chip = file_chip(path, "#ffffff", theme.BRAND_BLACK)
+        self.row.replaceWidget(self.chip, chip)
+        self.chip.hide()
+        self.chip.deleteLater()
+        self.chip = chip
+        self.name.setText(Path(path).name)
+        self.note.setText(note.replace(" · ", ", "))
+        self.setToolTip(path)
+
+    def contextMenuEvent(self, e):
+        _file_menu(self, self.path, True, self.removeRequested.emit, self.sessionRemove.emit, e.globalPos())
 
 
 class WelcomePage(QWidget):
+    """Startseite: links ein neues Dokument, rechts weiterarbeiten. Ohne Verlauf stehen rechts die drei Schritte."""
     openRequested = Signal()
+    projectRequested = Signal()
     recentChosen = Signal(str)
+    resumeRequested = Signal(str)
     recentRemove = Signal(str)
     recentClear = Signal()
     sessionRemove = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        outer = QVBoxLayout(self)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(32, 28, 32, 24)
+        inner = QWidget()
+        inner.setMaximumWidth(1240)
         outer.addStretch(1)
-        card = QFrame()
-        card.setObjectName("Card")
-        card.setMaximumWidth(620)
-        lay = QVBoxLayout(card)
-        lay.setContentsMargins(36, 32, 36, 28)
-        lay.setSpacing(12)
+        outer.addWidget(inner, 100)
+        outer.addStretch(1)
+        cols = QHBoxLayout(inner)
+        cols.setContentsMargins(0, 0, 0, 0)
+        cols.setSpacing(40)
 
-        self.icon = QLabel()
-        self.icon.setAlignment(Qt.AlignCenter)
-        self.wordmark = Wordmark(40, subtitle=True, align=Qt.AlignHCenter)
-        title = self.wordmark
-        sub = QLabel("Ziehen Sie eine Datei in dieses Fenster oder wählen Sie sie aus.\n"
-                     "PDF · Word (.docx) · Scans und Fotos (JPG, PNG, TIFF)")
-        sub.setProperty("muted", True)
-        sub.setAlignment(Qt.AlignCenter)
-        btn = QPushButton("Datei auswählen …")
-        btn.setObjectName("Primary")
-        btn.setProperty("class", "Big")
-        btn.setMinimumHeight(40)
-        btn.clicked.connect(self.openRequested)
-        badge = QLabel("🔒  100 % offline – keine Daten verlassen diesen PC")
-        badge.setObjectName("Badge")
-        badge.setAlignment(Qt.AlignCenter)
+        # --- links: neues Dokument
+        self.drop = DropZone()
+        self.drop.setMinimumHeight(280)
+        self.drop.setMaximumHeight(560)
+        self.drop.clicked.connect(self.openRequested)
+        d = QVBoxLayout(self.drop)
+        d.setContentsMargins(24, 24, 24, 24)
+        d.setSpacing(12)
+        self.drop_icon = QLabel()
+        title = QLabel("Neues Dokument schwärzen")
+        title.setObjectName("DropTitle")
+        title.setWordWrap(True)
+        hint = QLabel("Datei hierher ziehen oder auswählen.\nPDF, Word, Scan oder Foto.")
+        hint.setProperty("muted", True)
+        self.open_btn = QPushButton("Datei auswählen")
+        self.open_btn.setObjectName("Primary")
+        self.open_btn.setMinimumHeight(42)
+        self.open_btn.setMinimumWidth(170)
+        self.open_btn.clicked.connect(self.openRequested)
+        d.addStretch(1)
+        for w in (self.drop_icon, title, hint):
+            w.setAlignment(Qt.AlignCenter)
+            d.addWidget(w)
+        d.addSpacing(10)
+        d.addWidget(self.open_btn, 0, Qt.AlignHCenter)
+        d.addStretch(1)
+        self.project_btn = QPushButton("Gespeicherten Arbeitsstand öffnen")
+        self.project_btn.setObjectName("Link")
+        self.project_btn.setToolTip("Projektdatei öffnen, die Sie mit „Stand speichern unter …“ angelegt haben")
+        self.project_btn.clicked.connect(self.projectRequested)
+        left = QVBoxLayout()
+        left.setSpacing(12)
+        left.addWidget(self.drop, 100)
+        left.addWidget(self.project_btn, 0, Qt.AlignLeft)
+        left.addStretch(1)
+        cols.addLayout(left, 5)
 
-        for w in (self.icon, title, sub):
-            lay.addWidget(w, 0, Qt.AlignHCenter)
-        row = QHBoxLayout()
-        row.addStretch()
-        row.addWidget(btn)
-        row.addStretch()
-        lay.addLayout(row)
-        brow = QHBoxLayout()
-        brow.addStretch()
-        brow.addWidget(badge)
-        brow.addStretch()
-        lay.addLayout(brow)
-
+        # --- rechts: weiterarbeiten / zuletzt geöffnet / erste Schritte
+        self.continue_label = QLabel("Weiterarbeiten")
+        self.continue_label.setObjectName("Section")
+        self.card = ContinueCard()
+        self.card.resumeRequested.connect(self.resumeRequested)
+        self.card.removeRequested.connect(self.recentRemove)
+        self.card.sessionRemove.connect(self.sessionRemove)
         self.recent_label = QLabel("Zuletzt geöffnet")
-        self.recent_label.setStyleSheet("font-weight:600; margin-top:10px;")
+        self.recent_label.setObjectName("Section")
         self.clear_btn = QPushButton("Liste leeren")
+        self.clear_btn.setObjectName("Link")
         self.clear_btn.setToolTip("Alle Einträge aus „Zuletzt geöffnet“ entfernen (die Dateien bleiben)")
         self.clear_btn.clicked.connect(self.recentClear)
-        head = QHBoxLayout()
-        head.addWidget(self.recent_label)
-        head.addStretch()
-        head.addWidget(self.clear_btn)
         self.recent = RecentList()
-        self.recent.setMaximumHeight(200)
+        self.recent.setObjectName("Recent")
+        self.recent.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.recent.removeRequested.connect(self.recentRemove)
         self.recent.sessionRemove.connect(self.sessionRemove)
         self.recent.itemActivated.connect(lambda it: self.recentChosen.emit(it.data(Qt.UserRole)))
         self.recent.itemClicked.connect(lambda it: self.recentChosen.emit(it.data(Qt.UserRole)))
-        lay.addLayout(head)
-        lay.addWidget(self.recent)
+        head = QHBoxLayout()
+        head.addWidget(self.recent_label)
+        head.addStretch()
+        head.addWidget(self.clear_btn)
+        right = QVBoxLayout()
+        right.setSpacing(12)
+        right.addWidget(self.continue_label)
+        right.addWidget(self.card)
+        right.addSpacing(10)
+        right.addLayout(head)
+        right.addWidget(self.recent, 1)
+        self.steps = self._first_steps()
+        right.addWidget(self.steps)
+        right.addStretch(0)
+        cols.addLayout(right, 7)
         self.retheme()
 
-        h = QHBoxLayout()
-        h.addStretch()
-        h.addWidget(card, 10)
-        h.addStretch()
-        outer.addLayout(h)
-        outer.addStretch(2)
+    @staticmethod
+    def _first_steps() -> QWidget:
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(26)
+        head = QLabel("So geht es")
+        head.setObjectName("Section")
+        lay.addWidget(head)
+        for n, (name, text) in enumerate((
+                ("Öffnen", "SchwärzWerk liest das Dokument, auch eingescannte Seiten."),
+                ("Prüfen", "Gefundene Namen, Adressen und andere Angaben an- oder abwählen."),
+                ("Speichern", "Sie erhalten eine geschwärzte Kopie. Das Original bleibt unverändert.")), 1):
+            num = QLabel(str(n))
+            num.setObjectName("StepNumber")
+            num.setFixedSize(30, 30)
+            num.setAlignment(Qt.AlignCenter)
+            title = QLabel(name)
+            title.setObjectName("Section")
+            desc = QLabel(text)
+            desc.setProperty("muted", True)
+            desc.setWordWrap(True)
+            texts = QVBoxLayout()
+            texts.setSpacing(3)
+            texts.addWidget(title)
+            texts.addWidget(desc)
+            row = QHBoxLayout()
+            row.setSpacing(16)
+            row.addWidget(num, 0, Qt.AlignTop)
+            row.addLayout(texts, 1)
+            lay.addLayout(row)
+        lay.addStretch(1)
+        return box
 
     def retheme(self):
         """Farbabhängige Teile neu zeichnen (nach Hell/Dunkel-Wechsel)."""
-        pm = theme.app_icon_pixmap(88)
-        self.icon.setPixmap(pm)
-        self.clear_btn.setIcon(theme.make_icon("trash", 16))
-        self.wordmark.update()
+        self.drop_icon.setPixmap(theme.make_icon("drop", 44, theme.ACCENT).pixmap(44, 44))
+        self.project_btn.setIcon(theme.make_icon("bookmark", 18))
         self.set_recent(self._paths, self._times, self._notes)
 
     _paths: list = []
@@ -251,27 +375,53 @@ class WelcomePage(QWidget):
         self.recent.has_session = set(self._notes)
         self.recent.clear()
         paths = [p for p in paths if Path(p).exists()]
-        muted = theme.colors()["muted"]
-        for p in paths:
-            when = relative_time(self._times.get(p))
+        self.steps.setVisible(not paths)
+        current = next((p for p in paths if p in self._notes), None)   # jüngstes Dokument mit gemerktem Stand
+        for w in (self.continue_label, self.card):
+            w.setVisible(current is not None)
+        if current:
+            self.card.set_file(current, self._notes[current])
+        rest = [p for p in paths if p != current]
+        for p in rest:
             it = QListWidgetItem()
             it.setData(Qt.UserRole, p)
-            it.setToolTip(p)
-            it.setIcon(theme.make_icon("file", 18))
+            it.setData(Qt.AccessibleTextRole, Path(p).name)
+            it.setToolTip(p + (f"\n{self._notes[p]}" if p in self._notes else ""))
+            it.setSizeHint(QSize(0, 64))
             self.recent.addItem(it)
-            note = self._notes.get(p)
-            badge = (f"&nbsp;&nbsp;<span style='color:{theme.ACCENT};font-weight:600'>● {_esc(note)}</span>"
-                     if note else "")
-            lab = QLabel(f"<b>{_esc(Path(p).name)}</b>{badge}<br><span style='color:{muted}; font-size:9pt'>"
-                         f"{_esc(str(Path(p).parent))}{' · ' + when if when else ''}</span>")
-            lab.setTextFormat(Qt.RichText)
-            lab.setStyleSheet("background: transparent; padding-left: 4px;")
-            lab.setAttribute(Qt.WA_TransparentForMouseEvents)
-            it.setSizeHint(QSize(0, 44))
-            self.recent.setItemWidget(it, lab)
-        self.recent_label.setVisible(bool(paths))
+            self.recent.setItemWidget(it, self._row(p))
+        self.recent_label.setVisible(bool(rest))
         self.clear_btn.setVisible(bool(paths))
         self.recent.setVisible(bool(paths))
+
+    def _row(self, path: str) -> QWidget:
+        c = theme.colors()
+        row = QWidget()
+        row.setAttribute(Qt.WA_TransparentForMouseEvents)
+        row.setStyleSheet("background: transparent;")
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(4, 8, 8, 8)
+        lay.setSpacing(16)
+        name = ElideLabel(Path(path).name)
+        name.setStyleSheet("font-weight: 600;")
+        folder = ElideLabel(str(Path(path).parent))
+        folder.setProperty("muted", True)
+        texts = QVBoxLayout()
+        texts.setSpacing(1)
+        texts.addWidget(name)
+        texts.addWidget(folder)
+        lay.addWidget(file_chip(path, c["border"], c["text"]))
+        lay.addLayout(texts, 1)
+        if path in self._notes:
+            mark = QLabel("Stand gemerkt")
+            mark.setStyleSheet(f"color: {'#ff7a8b' if theme.is_dark() else theme.ACCENT}; font-weight: 600;")
+            lay.addWidget(mark)
+        when = QLabel(relative_time(self._times.get(path)))
+        when.setProperty("muted", True)
+        when.setMinimumWidth(100)
+        when.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        lay.addWidget(when)
+        return row
 
 
 # ---------------------------------------------------------------- Schrittanzeige
@@ -607,6 +757,12 @@ class SettingsDialog(QDialog):
         form.addRow("", self.ocr)
         form.addRow("Design:", self.theme)
         form.addRow("Verlauf:", self.recent)
+        self.update_requested = False
+        upd = QPushButton("Nach Updates suchen …")
+        upd.setToolTip("Speichert die Einstellungen und sucht nach einer neuen Version. Es werden keine "
+                       "Dokumentdaten gesendet.")
+        upd.clicked.connect(self._request_update)
+        form.addRow("Version:", upd)
         self.color_buttons: dict[str, QPushButton] = {}
         from .theme import REDACT_DEFAULT, REDACT_ORDER
         self._defaults = REDACT_DEFAULT
@@ -632,6 +788,10 @@ class SettingsDialog(QDialog):
         lay.addSpacing(8)
         lay.addWidget(note)
         lay.addWidget(bb)
+
+    def _request_update(self):
+        self.update_requested = True
+        self.accept()
 
     def _current(self, g: str) -> str:
         return self._cc.get(g, self._defaults[g])

@@ -88,6 +88,21 @@ QToolButton#SegmentRight {{ border-top-left-radius: 0; border-bottom-left-radius
     padding: 5px 14px; }}
 QToolButton#SegmentLeft:checked, QToolButton#SegmentRight:checked {{ background: {ACCENT}; color: white;
     border-color: {ACCENT}; }}
+QFrame#DropZone {{ background: {c['surface']}; border: 2px dashed {c['muted']}; border-radius: 12px; }}
+QFrame#DropZone:hover {{ border-color: {ACCENT}; }}
+QLabel#DropTitle {{ font-size: 18pt; font-weight: 700; }}
+QLabel#Section {{ font-size: 13pt; font-weight: 600; }}
+QFrame#Continue {{ background: {'#0b0b0c' if c is DARK else BRAND_BLACK}; border: 1px solid {c['border'] if c is DARK
+    else BRAND_BLACK}; border-radius: 10px; }}
+QFrame#Continue QLabel {{ color: #c3c7cd; background: transparent; }}
+QFrame#Continue QLabel#ContinueName {{ color: #ffffff; font-size: 12pt; font-weight: 600; }}
+QPushButton#Link {{ background: transparent; border: none; padding: 5px 4px; }}
+QPushButton#Link:hover, QPushButton#Link:focus {{ color: {ACCENT}; text-decoration: underline; }}
+QListWidget#Recent {{ background: transparent; border: none; }}
+QListWidget#Recent::item {{ border-top: 1px solid {c['border']}; border-radius: 0; padding: 0; }}
+QLabel#StepNumber {{ background: {c['text']}; color: {c['bg']}; border-radius: 15px; font-weight: 700; }}
+QToolButton#HeaderText {{ border: none; background: transparent; padding: 5px 10px; }}
+QToolButton#HeaderText:hover {{ background: {c['hover']}; }}
 QFrame#SuccessBar {{ background: rgba(47,158,68,0.12); border: 1px solid rgba(47,158,68,0.45); border-radius: 8px; }}
 QLabel#Empty {{ color: {c['muted']}; padding: 18px; }}
 QPushButton#Primary:disabled {{ background: {c['border']}; color: {c['muted']}; }}
@@ -274,6 +289,10 @@ def make_icon(name: str, size: int = 20, color: str | None = None) -> QIcon:
         p.setBrush(col)
         p.drawPath(head)
         p.setBrush(Qt.NoBrush)
+    elif name == "drop":
+        line((12, 3), (12, 15))
+        line((7, 10.5), (12, 15.5), (17, 10.5))
+        line((4.5, 20.5), (19.5, 20.5))
     elif name == "gear":
         import math
         for k in range(8):

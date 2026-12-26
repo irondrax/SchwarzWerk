@@ -68,7 +68,7 @@ def save_file(path: str | Path, data: dict) -> None:
 def load_file(path: str | Path) -> dict:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(data, dict) or data.get("format") != FORMAT or "doc" not in data:
-        raise ValueError("Keine gültige SchwarzWerk-Projektdatei.")
+        raise ValueError("Keine gültige SchwärzWerk-Projektdatei.")
     return data
 
 
