@@ -7,7 +7,9 @@
 - **Neues Startfenster:** links ein neues Dokument, rechts „Weiterarbeiten“ und die zuletzt geöffneten Dateien. Beim
   ersten Start stehen dort die drei Schritte. Nur noch beschriftete Knöpfe; die übrigen erscheinen mit dem Dokument.
 - „Fortsetzen“ lädt den gemerkten Stand ohne Rückfrage. Gespeicherte Arbeitsstände lassen sich direkt öffnen.
-- „Nach Updates suchen“ steht jetzt auch in den Einstellungen.
+- **Neues Update-Fenster:** Suchen, Neuerungen, Installation und Neustart laufen in einem einzigen Fenster.
+  „Nach Updates suchen“ steht jetzt auch in den Einstellungen.
+- Link zur Projektseite auf GitHub auf der Startseite und in der Hilfe.
 
 ## 0.8.6 (Hotfix)
 - **Geschwärzte Scans sind nicht mehr um ein Mehrfaches größer als das Original.** Die geschwärzten Seitenbilder werden

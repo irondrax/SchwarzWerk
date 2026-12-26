@@ -47,6 +47,9 @@ jobs:
         run: |
           $v = (Select-String -Path schwarzwerk\__init__.py -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
           "version=$v" >> $env:GITHUB_OUTPUT
+      - name: Neuerungen für das Release
+        run: .\.venv\Scripts\python tools\release_notes.py ${{ steps.ver.outputs.version }} NOTES.md
+
       - name: Hotfix-Paket (nur geänderte Dateien)
         if: contains(github.event.head_commit.message, '[hotfix]') || contains(github.event.head_commit.message, '[release]')
         shell: bash
@@ -83,5 +86,4 @@ jobs:
           tag_name: v${{ steps.ver.outputs.version }}
           target_commitish: ${{ github.sha }}
           name: SchwärzWerk v${{ steps.ver.outputs.version }} (Hotfix)
-          body: |
-            Hotfix für SchwärzWerk. Wird im Programm über „Updates“ übernommen; es werden nur die geänderten Dateien geladen.
+          body_path: NOTES.md

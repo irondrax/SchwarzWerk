@@ -501,8 +501,10 @@ def test_restart_later_keeps_unsaved_question(win, monkeypatch):
     """„Später neu starten“ darf die Rückfrage bei ungespeicherter Arbeit nicht abschalten."""
     from schwarzwerk import app as appmod
     monkeypatch.setattr(appmod, "yes_no", lambda *a, **k: False)
-    win._udlg = appmod.UpdateDialog(win, "9.9.9")
-    win._update_ready()
+    monkeypatch.setattr(win, "_confirm_discard", lambda: False)
+    monkeypatch.setattr(appmod.QApplication, "quit", lambda: pytest.fail("darf nicht beenden"))
+    win._udlg = appmod.UpdateDialog(win)
+    win._restart_after_update()
     assert win._force_close is False
 
 
@@ -646,3 +648,113 @@ def test_technical_names_unchanged():
     from schwarzwerk import session, updater
     assert updater.ASSET == "SchwarzWerk-Hotfix.zip" and updater.REPO == "irondrax/SchwarzWerk"
     assert "SchwarzWerk" in str(session.__file__) or "SchwarzWerk" in session.__doc__
+
+
+# ------------------------------------------------------------------ 0.8.7 Update-Fenster
+def _wait(cond, sec=10):
+    import time
+    end = time.time() + sec
+    while not cond() and time.time() < end:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    assert cond()
+
+
+def _update_dialog(monkeypatch, check, install=None, frozen=True):
+    from schwarzwerk import app as appmod
+    monkeypatch.setattr(appmod.updater, "check", check)
+    monkeypatch.setattr(appmod.updater, "is_frozen", lambda: frozen)
+    if install:
+        monkeypatch.setattr(appmod.updater, "download_and_install", install)
+    return appmod.UpdateDialog()
+
+
+def _info(**k):
+    from schwarzwerk.updater import UpdateInfo
+    return UpdateInfo("9.9.9", "- **Neu:** etwas", "z", "s", **k)
+
+
+def test_update_dialog_asks_before_going_online(app, monkeypatch):
+    d = _update_dialog(monkeypatch, lambda: pytest.fail("ohne Klick keine Verbindung"))
+    assert d.state == "start" and not d._old
+
+
+def test_update_dialog_whole_flow(app, monkeypatch):
+    def install(info, status):
+        status("download", 0.5, "40 KB von 80 KB")
+        status("verify", None, "")
+    d = _update_dialog(monkeypatch, _info, install)
+    restarted = []
+    d.restartRequested.connect(lambda: restarted.append(1))
+    d.yes.click()
+    _wait(lambda: d.state == "found")
+    assert "9.9.9" in d.title.text() and "etwas" in d.notes.toPlainText() and not d.notes.isHidden()
+    d.yes.click()
+    _wait(lambda: d.state == "done")
+    assert not restarted
+    d.yes.click()
+    assert restarted == [1]
+
+
+def test_update_dialog_current_manual_error(app, monkeypatch):
+    d = _update_dialog(monkeypatch, lambda: None)
+    d.search()
+    _wait(lambda: d.state == "current")
+    d = _update_dialog(monkeypatch, lambda: _info(manual=True))
+    d.search()
+    _wait(lambda: d.state == "manual")
+
+    def offline():
+        import urllib.error
+        raise urllib.error.URLError("getaddrinfo failed")
+    d = _update_dialog(monkeypatch, offline)
+    d.search()
+    _wait(lambda: d.state == "error")
+    assert "Internetverbindung" in d.text.text() and "getaddrinfo" not in d.text.text()
+
+
+def test_update_dialog_cancel(app, monkeypatch):
+    import threading
+    go = threading.Event()
+
+    def slow():
+        go.wait(5)
+        return _info()
+    d = _update_dialog(monkeypatch, slow)
+    d.search()
+    d.reject()                                    # Suche abgebrochen: Ergebnis kommt nicht mehr an
+    go.set()
+    _wait(lambda: not d.busy())
+    QApplication.processEvents()
+    assert d.state == "search"
+
+    begun = threading.Event()
+
+    def install(info, status):
+        begun.set()
+        while status("download", 0.1, "x"):
+            begun.wait(0.01)
+        raise RuntimeError("Update abgebrochen.")
+    d = _update_dialog(monkeypatch, _info, install)
+    d.open()
+    d.search()
+    _wait(lambda: d.state == "found")
+    d.install()
+    _wait(begun.is_set)
+    d.reject()
+    assert d.isVisible() and not d.no.isEnabled()  # erst sauber beenden …
+    _wait(lambda: not d.isVisible())               # … dann ohne Fehlermeldung schließen
+    assert d.state == "install"
+    _wait(lambda: not d.busy())
+
+
+def test_release_notes_from_changelog():
+    import importlib.util
+    from pathlib import Path
+    from schwarzwerk import __version__
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("release_notes", root / "tools" / "release_notes.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    text = m.section((root / "CHANGELOG.md").read_text(encoding="utf-8"), __version__)
+    assert text and "## " not in text

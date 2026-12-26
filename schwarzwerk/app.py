@@ -13,7 +13,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QColorDialog, QDialog, QFrame, QDialogButtonBox, QProgressBar, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSlider,
+    QApplication, QColorDialog, QDialog, QFrame, QProgressBar, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSlider,
     QSplitter, QStackedWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -121,7 +121,7 @@ class UpdateChecker(QThread):
         try:
             self.result.emit(updater.check())
         except Exception as e:  # noqa: BLE001
-            self.failed.emit(str(e))
+            self.failed.emit(updater.explain(e))
 
 
 class UpdateInstaller(QThread):
@@ -143,64 +143,170 @@ class UpdateInstaller(QThread):
             updater.download_and_install(self.info, self._status)
             self.ok.emit()
         except Exception as e:  # noqa: BLE001
-            self.failed.emit(str(e))
+            self.failed.emit(updater.explain(e))
 
 
 class UpdateDialog(QDialog):
-    """Fortschrittsfenster für das Update: zeigt Phase, Balken und Dateigröße."""
-    PHASES = [("download", "1  Hotfix herunterladen"), ("verify", "2  Prüfsumme prüfen"),
-              ("install", "3  Übernehmen")]
+    """Ein Fenster für den ganzen Ablauf: suchen, Neuerungen zeigen, installieren, neu starten."""
+    restartRequested = Signal()
 
-    def __init__(self, parent, version: str):
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle(f"Update auf Version {version}")
+        self.setWindowTitle("Updates")
         self.setModal(True)
-        self.setMinimumWidth(460)
+        self.setFixedWidth(520)
+        self.state = ""
+        self._info = None
+        self._check: UpdateChecker | None = None
+        self._inst: UpdateInstaller | None = None
+        self._old: list = []          # noch laufende Prüfungen nicht vorzeitig freigeben
         lay = QVBoxLayout(self)
-        self.steps = {}
-        for key, label in self.PHASES:
-            lab = QLabel(label)
-            self.steps[key] = lab
-            lay.addWidget(lab)
+        lay.setContentsMargins(28, 26, 28, 20)
+        lay.setSpacing(16)
+        icon = QLabel()
+        icon.setPixmap(theme.app_icon_pixmap(48))
+        self.title = QLabel()
+        self.title.setObjectName("DialogTitle")
+        self.title.setWordWrap(True)
+        self.text = QLabel()
+        self.text.setWordWrap(True)
+        self.text.setProperty("muted", True)
+        texts = QVBoxLayout()
+        texts.setSpacing(5)
+        texts.addWidget(self.title)
+        texts.addWidget(self.text)
+        head = QHBoxLayout()
+        head.setSpacing(18)
+        head.addWidget(icon, 0, Qt.AlignTop)
+        head.addLayout(texts, 1)
+        lay.addLayout(head)
+        self.notes = QTextBrowser()
+        self.notes.setObjectName("Notes")
+        self.notes.setOpenLinks(False)
+        self.notes.setFixedHeight(210)
+        lay.addWidget(self.notes)
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
-        self.detail = QLabel("Starte …")
-        self.detail.setProperty("muted", True)
         lay.addWidget(self.bar)
-        lay.addWidget(self.detail)
-        self.hint = QLabel("🔒 Es werden nur die Programmdateien von GitHub geladen. Ihre Dokumente bleiben auf diesem PC.")
-        self.hint.setWordWrap(True)
-        self.hint.setProperty("muted", True)
-        lay.addWidget(self.hint)
-        self.buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
-        self.buttons.button(QDialogButtonBox.Cancel).setText("Abbrechen")
-        lay.addWidget(self.buttons)
-        self._phase = None
+        self.privacy = QLabel("Es werden nur Programmdateien geladen. Ihre Dokumente bleiben auf diesem PC.")
+        self.privacy.setProperty("muted", True)
+        self.privacy.setWordWrap(True)
+        lay.addWidget(self.privacy)
+        lay.addSpacing(4)
+        self.link = QPushButton("Auf GitHub ansehen")
+        self.link.setObjectName("Link")
+        self.link.setIcon(theme.make_icon("external", 16))
+        self.link.setToolTip("Öffnet die Seite mit den Veröffentlichungen im Browser")
+        self.link.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(updater.RELEASE_PAGE)))
+        self.no = QPushButton()
+        self.no.clicked.connect(self.reject)
+        self.yes = QPushButton()
+        self.yes.setObjectName("Primary")
+        self.yes.setDefault(True)
+        self.yes.clicked.connect(self._primary)
+        row = QHBoxLayout()
+        row.addWidget(self.link)
+        row.addStretch()
+        row.addWidget(self.no)
+        row.addWidget(self.yes)
+        lay.addLayout(row)
+        self._show("start")
 
-    def set_status(self, phase: str, frac, text: str):
-        order = [k for k, _ in self.PHASES]
-        if phase in order:
-            for i, key in enumerate(order):
-                lab = self.steps[key]
-                done = i < order.index(phase)
-                cur = key == phase
-                mark = "✓ " if done else ("➜ " if cur else "   ")
-                lab.setText(f"{mark}{dict(self.PHASES)[key]}")
-                lab.setStyleSheet(f"font-weight:{600 if cur else 400};"
-                                  f"color:{theme.ACCENT if cur else ('#2f9e44' if done else '#868e96')};")
-        if frac is None:
-            self.bar.setRange(0, 0)
-        else:
-            self.bar.setRange(0, 1000)
+    def _show(self, state: str, detail: str = ""):
+        self.state = state
+        new = self._info.version if self._info else ""
+        title, text, no, yes = {
+            "start": ("Nach Updates suchen", f"Installiert ist Version {__version__}. SchwärzWerk fragt einmal bei "
+                      "GitHub nach, ob es eine neuere gibt.", "Abbrechen", "Jetzt suchen"),
+            "search": ("Suche nach Updates …", f"Installiert ist Version {__version__}.", "Abbrechen", ""),
+            "current": ("SchwärzWerk ist aktuell", f"Version {__version__} ist die neueste Version.", "Schließen", ""),
+            "found": (f"Version {new} ist verfügbar", f"Installiert ist Version {__version__}. Das Update ist klein und "
+                      "in wenigen Sekunden fertig.", "Später", "Installieren"),
+            "manual": (f"Version {new} ist verfügbar", "Diese Version ersetzt das ganze Programm und wird nicht von "
+                       "selbst installiert. Laden Sie das ZIP herunter und entpacken Sie es.", "Später",
+                       "Download-Seite öffnen"),
+            "install": (f"Version {new} wird installiert", "", "Abbrechen", ""),
+            "done": ("Update installiert", f"Version {new} ist nach einem Neustart von SchwärzWerk aktiv.", "Später",
+                     "Neu starten"),
+            "error": ("Das Update hat nicht geklappt", detail, "Schließen", "Erneut versuchen"),
+        }[state]
+        self.title.setText(title)
+        self.text.setText(text)
+        self.no.setText(no)
+        self.no.setEnabled(True)
+        self.yes.setText(yes)
+        self.yes.setVisible(bool(yes))
+        notes = (self._info.notes if self._info else "").strip()
+        self.notes.setVisible(state in ("found", "manual") and bool(notes))
+        if notes:
+            self.notes.setMarkdown(notes)
+        self.bar.setVisible(state in ("search", "install"))
+        self.bar.setRange(0, 0)
+        self.privacy.setVisible(state in ("start", "search", "install"))
+        self.layout().activate()
+        self.adjustSize()
+        (self.yes if yes else self.no).setFocus()
+
+    def _primary(self):
+        if self.state in ("start", "error"):
+            self.search()
+        elif self.state == "found":
+            self.install()
+        elif self.state == "manual":
+            QDesktopServices.openUrl(QUrl(updater.RELEASE_PAGE))
+            self.accept()
+        elif self.state == "done":
+            self.restartRequested.emit()
+
+    def search(self):
+        self._info = None
+        self._show("search")
+        c = self._check = UpdateChecker()
+        self._old.append(c)
+        c.result.connect(lambda info, c=c: self._found(info) if c is self._check else None)
+        c.failed.connect(lambda m, c=c: self._show("error", m) if c is self._check else None)
+        c.start()
+
+    def _found(self, info):
+        self._info = info
+        self._show("current" if info is None else "manual" if info.manual or not updater.is_frozen() else "found")
+
+    def install(self):
+        self._show("install")
+        self._inst = UpdateInstaller(self._info)
+        self._old.append(self._inst)
+        self._inst.status.connect(self._status)
+        self._inst.ok.connect(lambda: self._show("done"))
+        self._inst.failed.connect(self._failed)
+        self._inst.start()
+
+    def _status(self, phase: str, frac, text: str):
+        if self.state != "install":
+            return
+        self.bar.setRange(0, 0 if frac is None else 1000)
+        if frac is not None:
             self.bar.setValue(int(frac * 1000))
-        self.detail.setText(text)
+        self.text.setText({"download": f"Wird heruntergeladen: {text}", "verify": "Der Download wird geprüft …",
+                           "install": "Die neuen Dateien werden übernommen …"}.get(phase, text))
 
-    def finish(self, text: str):
-        self.bar.setRange(0, 1000)
-        self.bar.setValue(1000)
-        self.detail.setText(text)
-        self.buttons.hide()
+    def _failed(self, msg: str):
+        if self._inst.cancel:         # selbst abgebrochen: kein Fehler
+            super().reject()
+        else:
+            self._show("error", msg)
 
+    def reject(self):
+        """Abbrechen, Schließen, Esc. Eine laufende Installation wird erst sauber beendet."""
+        if self.state == "install":
+            self._inst.cancel = True
+            self.no.setEnabled(False)
+            self.text.setText("Wird abgebrochen …")
+            return
+        self._check = None            # Ergebnis einer laufenden Suche nicht mehr anzeigen
+        super().reject()
+
+    def busy(self) -> bool:
+        return any(t.isRunning() for t in self._old)
 
 
 def tool(text: str, tip: str, slot=None, checkable=False, icon: str | None = None) -> QToolButton:
@@ -336,6 +442,7 @@ class MainWindow(QMainWindow):
                               icon="moon")
         self.settings_btn = tool("Einstellungen", "Einstellungen", self.open_settings, icon="gear")
         self.help_btn = tool("Hilfe", "Tastenkürzel und Hilfe (F1)", self.show_help, icon="help")
+        self.github_btn = tool("GitHub", "Projektseite auf GitHub im Browser öffnen", self.open_github, icon="external")
         self.upd_btn = tool("Updates", "Nach Updates suchen – es werden keine Dokumentdaten gesendet",
                             self.check_updates, icon="refresh")
         self.save_btn = QPushButton("Geschwärzt speichern …")
@@ -350,7 +457,8 @@ class MainWindow(QMainWindow):
         h.addWidget(self.file_label)
         h.addSpacing(12)
         h.addWidget(self.home_btn)
-        for w in (self.open_btn, self.state_btn, self.theme_btn, self.settings_btn, self.help_btn, self.upd_btn):
+        for w in (self.open_btn, self.state_btn, self.theme_btn, self.settings_btn, self.help_btn, self.github_btn,
+                  self.upd_btn):
             h.addWidget(w)
         h.addSpacing(8)
         h.addWidget(self.save_btn)
@@ -365,10 +473,12 @@ class MainWindow(QMainWindow):
         for page in (self.welcome, self.workspace):
             pol = QSizePolicy.Expanding if page is self.pages.currentWidget() else QSizePolicy.Ignored
             page.setSizePolicy(pol, pol)
+        self.github_btn.setVisible(start)
+        self.github_btn.setText("GitHub")
         self.theme_btn.setText("Hell" if theme.is_dark() else "Dunkel")
         self.settings_btn.setText("Einstellungen")
         self.help_btn.setText("Hilfe")
-        for b in (self.theme_btn, self.settings_btn, self.help_btn):
+        for b in (self.theme_btn, self.settings_btn, self.help_btn, self.github_btn):
             b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if start else Qt.ToolButtonIconOnly)
             b.setObjectName("HeaderText" if start else "")
             b.setMinimumSize(0 if start else 38, 34)
@@ -587,70 +697,25 @@ class MainWindow(QMainWindow):
 
     # ================================================================ Updates
     def check_updates(self):
-        if not yes_no(
-                self, "Nach Updates suchen",
-                "SchwärzWerk fragt jetzt bei GitHub (github.com) nach einer neuen Version.\n"
-                "Dabei werden KEINE Dokumente oder Inhalte übertragen.\n\nFortfahren?"):
-            return
-        self.upd_btn.setEnabled(False)
-        self.status.showMessage("Suche nach Updates …")
-        self._upd = UpdateChecker()
-        self._upd.result.connect(self._update_found)
-        self._upd.failed.connect(lambda m: self._update_error(f"Update-Prüfung fehlgeschlagen:\n{m}"))
-        self._upd.start()
+        old = getattr(self, "_udlg", None)
+        self._udlg = UpdateDialog(self)
+        if old is not None and old.busy():      # abgebrochene Suche läuft im Hintergrund noch aus
+            self._udlg._old.extend(old._old)
+        self._udlg.restartRequested.connect(self._restart_after_update)
+        self._udlg.open()
 
-    def _update_error(self, msg: str):
-        self.upd_btn.setEnabled(True)
-        self.status.showMessage("Bereit.")
-        QMessageBox.warning(self, "Update", msg)
+    def _restart_after_update(self):
+        if not self._confirm_discard():         # offene Bearbeitung: Update wirkt dann beim nächsten Start
+            return
+        self._udlg.accept()
+        self._force_close = True
+        if updater.is_frozen():
+            subprocess.Popen([sys.executable, *sys.argv[1:]])
+        QApplication.quit()
 
-    def _update_found(self, info):
-        self.upd_btn.setEnabled(True)
-        self.status.showMessage("Bereit.")
-        if info is None:
-            QMessageBox.information(self, "Update", f"Sie verwenden die neueste Version ({__version__}).")
-            return
-        if info.manual or not updater.is_frozen():
-            QMessageBox.information(self, "Neue Hauptversion", f"Version {info.version} ist verfügbar.\n\n"
-                                    "Größere Versionen werden nicht automatisch installiert. Bitte das ZIP der neuen "
-                                    f"Version hier herunterladen und entpacken:\n{updater.RELEASE_PAGE}")
-            return
-        if not self._confirm_discard():
-            return
-        if not yes_no(self, "Update verfügbar",
-                      f"Version {info.version} ist verfügbar (installiert: {__version__}).\n\n"
-                      f"{info.notes[:800]}\n\nJetzt herunterladen und installieren? "
-                      "SchwärzWerk wird dazu neu gestartet."):
-            return
-        self.upd_btn.setEnabled(False)
-        self.status.showMessage("Update wird installiert …")
-        self._inst = UpdateInstaller(info)
-        self._udlg = UpdateDialog(self, info.version)
-        self._inst.status.connect(self._udlg.set_status)
-        self._inst.ok.connect(self._update_ready)
-        self._inst.failed.connect(self._update_failed)
-        self._udlg.buttons.rejected.connect(lambda: setattr(self._inst, "cancel", True))
-        self._inst.start()
-        self._udlg.show()
-
-    def _update_failed(self, msg: str):
-        self._udlg.hide()
-        self.upd_btn.setEnabled(True)
-        self.status.showMessage("Bereit.")
-        QMessageBox.warning(self, "Update fehlgeschlagen", msg)
-
-    def _update_ready(self):
-        self._udlg.finish("Hotfix übernommen.")
-        self._udlg.hide()
-        if yes_no(self, "Update fertig", "Der Hotfix ist übernommen. Jetzt neu starten, damit er wirkt?") \
-                and self._confirm_discard():  # seit der letzten Rückfrage kann weitergearbeitet worden sein
-            self._force_close = True
-            if updater.is_frozen():
-                subprocess.Popen([sys.executable, *sys.argv[1:]])
-            QApplication.quit()
-        else:
-            self.upd_btn.setEnabled(True)
-            self.status.showMessage("Hotfix ist installiert – er wirkt nach dem nächsten Start.")
+    def open_github(self):
+        """Projektseite im Browser öffnen (SchwärzWerk selbst überträgt dabei nichts)."""
+        QDesktopServices.openUrl(QUrl(updater.PROJECT_PAGE))
 
     # ================================================================ Einstellungen / Hilfe
     def open_settings(self):
@@ -723,7 +788,8 @@ class MainWindow(QMainWindow):
                           "<p>Geschwärzt werden immer nur ganze Wörter. Text und Bildinhalt unter den Balken "
                           "werden dauerhaft entfernt.</p>"
                           f"<p><b>Tastenkürzel</b></p>{shortcuts_html()}"
-                          "<p style='color:#2f9e44'>🔒 Alles läuft lokal – keine Daten verlassen diesen PC.</p>")
+                          "<p style='color:#2f9e44'>🔒 Alles läuft lokal – keine Daten verlassen diesen PC.</p>"
+                          f"<p><a href='{updater.PROJECT_PAGE}'>SchwärzWerk auf GitHub</a> (öffnet den Browser)</p>")
 
     # ================================================================ Zustand / Rückgängig
     @property

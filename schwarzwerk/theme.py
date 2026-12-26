@@ -100,6 +100,8 @@ QPushButton#Link {{ background: transparent; border: none; padding: 5px 4px; }}
 QPushButton#Link:hover, QPushButton#Link:focus {{ color: {ACCENT}; text-decoration: underline; }}
 QListWidget#Recent {{ background: transparent; border: none; }}
 QListWidget#Recent::item {{ border-top: 1px solid {c['border']}; border-radius: 0; padding: 0; }}
+QLabel#DialogTitle {{ font-size: 15pt; font-weight: 700; }}
+QTextBrowser#Notes {{ background: {c['surface']}; padding: 8px 10px; }}
 QLabel#StepNumber {{ background: {c['text']}; color: {c['bg']}; border-radius: 15px; font-weight: 700; }}
 QToolButton#HeaderText {{ border: none; background: transparent; padding: 5px 10px; }}
 QToolButton#HeaderText:hover {{ background: {c['hover']}; }}
@@ -293,6 +295,10 @@ def make_icon(name: str, size: int = 20, color: str | None = None) -> QIcon:
         line((12, 3), (12, 15))
         line((7, 10.5), (12, 15.5), (17, 10.5))
         line((4.5, 20.5), (19.5, 20.5))
+    elif name == "external":
+        line((10, 5), (5, 5), (5, 19), (19, 19), (19, 14))
+        line((14, 4.5), (19.5, 4.5), (19.5, 10))
+        line((19, 5), (11, 13))
     elif name == "gear":
         import math
         for k in range(8):

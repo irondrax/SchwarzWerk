@@ -23,6 +23,7 @@ from .offline import allow_update_hosts
 
 REPO = "irondrax/SchwarzWerk"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
+PROJECT_PAGE = f"https://github.com/{REPO}"
 RELEASE_PAGE = f"https://github.com/{REPO}/releases/latest"
 ASSET = "SchwarzWerk-Hotfix.zip"
 HEADERS = {"User-Agent": "SchwarzWerk-Updater", "Accept": "application/vnd.github+json"}
@@ -107,6 +108,17 @@ def check() -> UpdateInfo | None:
         return UpdateInfo(tag.lstrip("vV"), data.get("body") or "", None, None, manual=True)
     return UpdateInfo(manifest["version"], data.get("body") or "", assets[ASSET],
                       assets.get(ASSET + ".sha256"))
+
+
+def explain(e: BaseException) -> str:
+    """Fehler in verständlichen Worten; sonst der ursprüngliche Text."""
+    if isinstance(e, urllib.error.HTTPError):
+        if e.code in (403, 429):
+            return "GitHub nimmt gerade keine weiteren Anfragen an. Versuchen Sie es in einer Stunde noch einmal."
+        return f"GitHub antwortet mit einem Fehler ({e.code}). Versuchen Sie es später noch einmal."
+    if isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
+        return "GitHub ist nicht erreichbar. Prüfen Sie Ihre Internetverbindung und versuchen Sie es noch einmal."
+    return str(e)
 
 
 def is_frozen() -> bool:
