@@ -297,3 +297,90 @@ def test_dictionary_does_not_hide_people():
              "Sofia Anna Lea Lina Marie Lena Emilia Leonie Amelie Melanie Stefanie Mathis Curtis Yılmaz Kaya Demir Hassan "
              "Ali Nowak Kowalski Ivanov Nguyen Tran Silva Garcia Rossi Popović").split()
     assert [n for n in names if fachwoerter.is_term(n)] == []
+
+
+# ------------------------------------------------------------------ allein stehende Teile erkannter Namen
+def _redacted(tmp_path, text, kind):
+    """Text als PDF oder Word (jede Zeile ein Absatz) schwärzen und den Rest zurückgeben."""
+    src, out = str(tmp_path / f"a.{kind}"), str(tmp_path / f"b.{kind}")
+    if kind == "pdf":
+        d = fitz.open()
+        d.new_page().insert_textbox(fitz.Rect(40, 40, 560, 800), text, fontsize=9)
+        d.save(src)
+    else:
+        import docx
+        d = docx.Document()
+        for line in text.split("\n"):
+            d.add_paragraph(line)
+        d.save(src)
+    doc = engine.load(src)
+    on = {f.text: f.category for f in detect.unique_terms(detect.detect(doc.text)) if f.sure}
+    doc.redact(out, list(on), cased=detect.cased_terms(on))
+    assert engine.verify(out, list(on), detect.cased_terms(on)) == []
+    if kind == "docx":
+        return docx_redact.extract_text(out)
+    with fitz.open(out) as o:
+        return "\n".join(p.get_text() for p in o)
+
+
+PEOPLE = {"Schulbericht": ["Jonas", "Hartwig", "Petersen"], "Neuropsychologie": ["Miriam", "Oswald", "Ziegler"],
+          "Klinikbrief": ["Tarek", "Mansour", "Seidel", "Baumgart"], "Ergotherapie": ["Emil", "Rademacher", "Sandra"],
+          "Jugendamt": ["Leonie", "Falkenberg"]}
+
+
+@pytest.mark.parametrize("kind", ["pdf", "docx"])
+@pytest.mark.parametrize("name", PEOPLE)
+def test_no_part_of_a_name_stays_readable(tmp_path, name, kind):
+    rest = _redacted(tmp_path, REPORTS[name][0], kind)
+    assert [n for n in PEOPLE[name] if n in rest] == [], rest
+
+
+@pytest.mark.parametrize("kind", ["pdf", "docx"])
+def test_genitive_caps_and_comma(tmp_path, kind):
+    rest = _redacted(tmp_path, "Name: Oswald, Miriam\nMiriams Mutter kam. Miriam's Vater auch. Oswalds Bericht liegt "
+                               "vor.\nMIRIAM lacht. Die Miriam spielt gern.\nJonas Klein\nJonas malt.", kind)
+    assert not any(n in rest for n in ("Miriam", "MIRIAM", "Oswald", "Jonas")), rest
+
+
+@pytest.mark.parametrize("kind", ["pdf", "docx"])
+def test_ordinary_words_stay_readable(tmp_path, kind):
+    """Der Nachname ist auch ein normales Wort: dieses bleibt stehen, der Vorname verschwindet überall."""
+    rest = _redacted(tmp_path, "Mia Sommer kam. Im Sommer war sie krank. Mia lacht.\n"
+                               "Lukas Koch besucht die Kochgruppe. Der Koch war da. Lukas half.", kind)
+    assert "Im Sommer war" in rest and "Kochgruppe" in rest and "Der Koch war" in rest
+    assert "Mia" not in rest and "Lukas" not in rest
+    f = {x.text: x.sure for x in detect.detect("Mia Sommer kam. Im Sommer war sie krank.")}
+    assert f["Sommer"] is False and f["Mia Sommer"] is True   # wird als unsicher gezeigt
+
+
+# Später geschriebene Berichte: Text und Namen, von denen nichts lesbar bleiben darf
+LATER = {
+    "Kita": ("""Entwicklungsbericht der Kindertagesstätte
+Kind: Frieda Lindner
+Frieda besucht seit August die Igelgruppe. Mit ihrer Freundin Nele baut sie gern Höhlen.
+Friedas Wortschatz wächst. Beim Anziehen braucht die kleine Frieda noch Hilfe.
+Gespräch mit Herrn Lindner und Frau Lindner-Voss am 14.03.2023. Lindners wünschen eine Ergotherapie.
+Die Linde im Garten ist ihr Lieblingsplatz.
+Erzieherin Beate Roth
+Rote Farben mag Frieda besonders. Beate begleitet sie beim Turnen.""",
+        ["Frieda", "Lindner", "Nele", "Beate", "Roth"]),
+    "Psychotherapie": ("""Bericht an den Gutachter
+Patient: Winter, David
+David leidet seit dem Winter 2021 unter Schlafproblemen und Grübeln.
+Davids Vater, Herr Holger Winter, arbeitet im Schichtdienst. Die Mutter Aylin Winter-Demir ist Köchin.
+Aylin beschreibt ihren Sohn als still. Holger sei streng.
+Ziel ist der Aufbau positiver Aktivitäten. David führt ein Stimmungstagebuch.
+Dipl.-Psych. Ute Bergmann
+Bergmann, Praxis für Kinder und Jugendliche""",
+        ["David", "Holger", "Aylin", "Demir", "Ute", "Bergmann"]),
+}
+
+
+@pytest.mark.parametrize("kind", ["pdf", "docx"])
+@pytest.mark.parametrize("name", LATER)
+def test_later_reports(tmp_path, name, kind):
+    text, names = LATER[name]
+    rest = _redacted(tmp_path, text, kind)
+    assert [n for n in names if n in rest] == [], rest
+    for ordinary in ("Die Linde im Garten", "Rote Farben", "seit dem Winter 2021", "Stimmungstagebuch"):
+        assert ordinary not in text or ordinary in rest

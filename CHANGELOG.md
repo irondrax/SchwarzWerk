@@ -11,6 +11,8 @@
 - Neu: **Fachwörterbuch** für schulische, psychologische und medizinische Berichte (Testverfahren, Medikamente,
   Diagnosen, Therapie- und Schulbegriffe). „Heidelberger Rechentest“ oder „Turm von London“ gelten nicht als Ort.
   Begriffe, die auch Nachnamen sind („Romberg“, „Vojta“), werden als unsicher angezeigt.
+- **Allein stehende Vor- und Nachnamen** werden geschwärzt, wenn der Name im Dokument erkannt wurde: „Miriam Oswald“ …
+  „Miriam lacht“, „Miriams Heft“. Ist der Nachname auch ein gewöhnliches Wort („im Sommer“), wird er als unsicher gezeigt.
 - Bereits gespeicherte Bearbeitungsstände behalten ihre Haken. Für die neuen Regeln beim Öffnen „Neu beginnen“ wählen.
 - Nachnamen mit Sonderzeichen („Dvořák“, „Şahin“) werden nach einer Anrede vollständig erkannt.
 

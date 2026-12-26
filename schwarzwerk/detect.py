@@ -469,8 +469,8 @@ def detect(text: str, use_ner: bool = True, include_org: bool = True,
                 if val:
                     found.append(Finding(val, cat, start, start + len(val)))
 
+    words = None
     if use_ner:
-        words = None
         if (nlp := _load_nlp()) is not None:
             words = _Words()
             found.extend(_entities(nlp, text, include_org, scans or [], words))
@@ -495,7 +495,63 @@ def detect(text: str, use_ner: bool = True, include_org: bool = True,
             last_end = max(last_end, f.end)
             if f.sure:
                 sure_end = max(sure_end, f.end)
+    if use_ner:
+        result.extend(_name_parts(text, result, words))
     return result
+
+
+# Davor steht ein gewöhnliches Wort, kein Nachname: „der Koch“, „im Sommer“
+_ARTICLE = re.compile(r"\b(?:de[rmns]|die|das|(?:k|m|s|d)?ein(?:e[rmns]?)?|jede[rmns]?|diese[rmns]?|im|am|zum|zur|beim|vom|"
+                      r"ins)[ \t]+$", re.IGNORECASE)
+
+
+def _name_parts(text: str, found: list[Finding], words: _Words | None) -> list[Finding]:
+    """Teile sicher erkannter Namen, die im Text allein stehen: „Miriam Oswald“ … „Miriam lacht“, „Miriams Heft“.
+    Nur ganze, großgeschriebene Wörter. Kann der Teil auch ein gewöhnliches Wort sein („im Sommer“), wird er
+    nur als unsicher vorgeschlagen."""
+    tagged = words is not None and words.tagged
+    parts: dict[str, bool] = {}   # Wort -> ist (auch) Vorname
+    covered = []
+    for f in found:
+        if not f.sure:
+            continue
+        raw = text[f.start:f.end]
+        if "\n" not in raw:       # über zwei Zeilen: Teile auch einzeln führen (in Word sind das oft zwei Absätze)
+            covered.append((f.start, f.end))
+        if f.category != "PERSON":
+            continue
+        names = [w for w in (m.group().strip(".-'’") for m in re.finditer(r"\w[\w'’.-]*", raw))
+                 if len(w) > 2 and w[0].isupper() and w.casefold() not in _STOP_CF | _ROLES
+                 and not fachwoerter.is_term(w)]
+        titled = _TITLE_BEFORE.search(text[max(0, f.start - 20):f.start]) is not None
+        for n, w in enumerate(names):
+            comma = "," in raw    # „Brenner, Lukas“
+            first = n > 0 if comma else (n < len(names) - 1 and not titled)
+            key = w if not w.isupper() else w.capitalize()
+            parts[key] = parts.get(key, False) or first
+    out: list[Finding] = []
+    for w, given in parts.items():
+        hits = []
+        for m in re.finditer(rf"(?<![\w-]){re.escape(w)}(?:['’]?s|['’])?(?![\w-])", text, re.IGNORECASE):
+            if m.group()[0].isupper() and not any(a <= m.start() and m.end() <= b for a, b in covered):
+                hits.append(m)
+        sure = True
+        if tagged:
+            # mindestens an einer Stelle (auch im vollen Namen) muss das Wort ein Eigenname sein
+            sure = any(words.at.get(m.start(), ("", False))[0] == "NE"
+                       for m in re.finditer(rf"(?<!\w){re.escape(w)}(?!\w)", text, re.IGNORECASE))
+            for m in hits:
+                tag = words.at.get(m.start(), ("", False))[0]
+                genitive = "'" in m.group() or "’" in m.group()
+                if not genitive and not tag.startswith("N"):  # „Klein ist er nicht“; Hauptwörter wie „Bergmann“ bleiben
+                    sure = False
+                if (not given or tag != "NE") and _ARTICLE.search(text[max(0, m.start() - 12):m.start()]):
+                    sure = False
+        out.extend(Finding(m.group(), "PERSON", m.start(), m.end(), sure) for m in hits)
+    return out
+
+
+_TITLE_BEFORE = re.compile(r"(?:\bHerrn?|\bFrau|\bFamilie|\bDr\.|\bProf\.)[ \t]*$")
 
 
 def _confirm(found: list[Finding]) -> list[Finding]:
