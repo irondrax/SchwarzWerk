@@ -408,8 +408,9 @@ class Analysis:
                     flat.append(pno)
                 elif pno in area_pages and _curves_cut(doc[pno], area_pages[pno]):
                     flat.append(pno)
+            packed = {pno: _jpeg_images(doc, pno) for pno in {b.page for b in boxes} if pno not in flat}
             for pno in flat:
-                _flatten(doc, pno)
+                packed[pno] = _flatten(doc, pno)
             for b in boxes:
                 page = doc[b.page]
                 # Balken liegen in Anzeige-Koordinaten; die Schwärzung erwartet sie ohne Seitendrehung
@@ -430,10 +431,11 @@ class Analysis:
             tmp = str(dst) + ".sw-tmp"
             try:
                 doc.save(tmp, garbage=4, deflate=True, clean=True, encryption=fitz.PDF_ENCRYPT_NONE)
-                os.replace(tmp, dst)
+                os.replace(tmp + "2" if _recompress(tmp, tmp + "2", packed) else tmp, dst)
             finally:
-                if os.path.exists(tmp):
-                    os.remove(tmp)
+                for f in (tmp, tmp + "2"):
+                    if os.path.exists(f):
+                        os.remove(f)
         return len(boxes)
 
 
@@ -449,14 +451,78 @@ def _curves_cut(page, rects: list) -> bool:
     return False
 
 
-def _flatten(doc, pno: int, dpi: int = 300) -> None:
-    """Seite durch ihr Bild ersetzen (gleiche Größe, wie angezeigt, ohne Drehung)."""
+def _jpeg_quality(data: bytes) -> int | None:
+    """Qualitätsstufe (1–100) eines JPEG aus seiner Quantisierungstabelle."""
+    i = 2
+    while i + 4 <= len(data) and data[i] == 0xFF and data[i + 1] != 0xDA:
+        if data[i + 1] == 0xDB:
+            if data[i + 4] >> 4 or i + 69 > len(data):
+                return None
+            s = sum(data[i + 5:i + 69]) / 3681 * 100   # 3681 = Summe der Standardtabelle (Stufe 50)
+            return round(max(20, min(95, (200 - s) / 2 if s <= 100 else 5000 / s)))
+        i += 2 + int.from_bytes(data[i + 2:i + 4], "big")
+    return None
+
+
+def _jpeg_images(doc, pno: int) -> dict[tuple[int, int], tuple[int, float]]:
+    """Komprimierte Bilder einer Seite: (Breite, Höhe) -> (Qualitätsstufe, höchstens so groß wie verlustfrei × …)."""
+    out, other = {}, set()
+    for im in doc[pno].get_images(full=True):
+        size = im[2], im[3]
+        if im[8] == "DCTDecode":
+            q = _jpeg_quality(doc.xref_stream_raw(im[0])) or 85
+            out[size] = max(q, out.get(size, (0, 1.0))[0]), 1.0
+        elif im[8] == "JPXDecode":
+            out.setdefault(size, (85, 1.0))
+        else:
+            other.add(size)
+    return {k: v for k, v in out.items() if k not in other}
+
+
+def _recompress(src: str, dst: str, packed: dict) -> bool:
+    """Schwärzen entpackt Scan-Bilder; verlustfrei gespeichert wären sie ein Mehrfaches so groß. Hier werden die
+    bereits geschwärzten Bilder wieder so stark komprimiert wie im Original. False = nichts geändert."""
+    if not any(packed.values()):
+        return False
+    try:
+        changed, seen = False, set()
+        with fitz.open(src) as doc:
+            for pno, sizes in packed.items():
+                for im in doc[pno].get_images(full=True) if sizes else []:
+                    xref, smask, w, h, bpc = im[:5]
+                    if (w, h) not in sizes or xref in seen or smask or bpc != 8 or im[8] not in ("", "FlateDecode"):
+                        continue
+                    seen.add(xref)
+                    pix = fitz.Pixmap(doc, xref)
+                    # nur einfache Grau- und Farbbilder: Palette, CMYK, Transparenz und Umkehrung bleiben verlustfrei
+                    if (pix.n not in (1, 3) or pix.alpha or len(doc.xref_stream(xref)) != w * h * pix.n
+                            or any(doc.xref_get_key(xref, k)[0] != "null" for k in ("Decode", "Mask"))):
+                        continue
+                    quality, limit = sizes[w, h]
+                    data = pix.tobytes("jpeg", jpg_quality=quality)
+                    if len(data) >= limit * len(doc.xref_stream_raw(xref)):
+                        continue
+                    doc.update_stream(xref, data, new=False, compress=False)
+                    doc.xref_set_key(xref, "Filter", "/DCTDecode")
+                    doc.xref_set_key(xref, "DecodeParms", "null")
+                    changed = True
+            if changed:
+                doc.save(dst, garbage=4, deflate=True, encryption=fitz.PDF_ENCRYPT_NONE)
+        return changed
+    except Exception:
+        return False   # dann bleibt die größere, verlustfreie Fassung
+
+
+def _flatten(doc, pno: int, dpi: int = 300) -> dict[tuple[int, int], tuple[int, float]]:
+    """Seite durch ihr Bild ersetzen (gleiche Größe, wie angezeigt, ohne Drehung). Rückgabe wie _jpeg_images:
+    JPEG nur, wenn es weniger als halb so groß wird – reine Schrift bleibt verlustfrei."""
     page = doc[pno]
     w, h = page.rect.width, page.rect.height
     pix = page.get_pixmap(dpi=dpi, alpha=False)
     new = doc.new_page(pno=pno, width=w, height=h)  # rückt die alte Seite um eins nach hinten
     new.insert_image(new.rect, pixmap=pix)
     doc.delete_page(pno + 1)
+    return {(pix.width, pix.height): (90, 0.5)}
 
 
 def clean_hidden(doc, terms: list[str]) -> list[str]:

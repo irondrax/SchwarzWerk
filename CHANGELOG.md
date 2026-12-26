@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.8.6 (Hotfix)
+- **Geschwärzte Scans sind nicht mehr um ein Mehrfaches größer als das Original.** Die geschwärzten Seitenbilder werden
+  wieder so stark komprimiert wie vorher. Bereits gespeicherte Dateien ändern sich nicht; bei Bedarf neu speichern.
+
 ## 0.8.5 (Hotfix)
 **Deutlich weniger falsche Schwärzungen.**
 - „Name: Bitte ausfüllen“, „Herr Kollege“ und Ähnliches gelten nicht mehr als Name.
