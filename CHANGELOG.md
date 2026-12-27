@@ -1,5 +1,11 @@
 # Änderungen
 
+## 0.8.8 (Hotfix)
+- Beim Öffnen eines Dokuments ragt das Fenster nicht mehr über den Bildschirmrand. Bei wenig Platz blendet die
+  Werkzeugleiste „Breite“, „Seite“, Seitenzahl und Zoomwert aus. Lange Dateinamen werden gekürzt.
+- „Neu beginnen“ in der Karte „Weiterarbeiten“: öffnet das Dokument ohne den gemerkten Stand.
+- Kein Absturz mehr, wenn das Programm kurz nach einer abgebrochenen Update-Suche geschlossen wird.
+
 ## 0.8.7 (Hotfix)
 - **Neuer Name: SchwärzWerk**, mit neuem Schriftzug. Im dunklen Design ist der Balken weiß, damit er sichtbar bleibt.
   Programmdatei, Ordner und Downloads heißen technisch weiter „SchwarzWerk“, damit Updates und gemerkte Stände

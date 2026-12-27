@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel,
@@ -133,6 +133,45 @@ class ElideLabel(QLabel):
         p.end()
 
 
+class CompactBar(QWidget):
+    """Werkzeugleiste, die bei wenig Platz verzichtbare Teile ausblendet, statt das Fenster zu verbreitern."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.optional: list[QWidget] = []     # in dieser Reihenfolge ausblenden
+
+    def _base_width(self) -> int:
+        """Breite, die ohne die verzichtbaren Teile nötig ist."""
+        lay = self.layout()
+        lay.invalidate()          # sonst zählt nach dem Aus-/Einblenden noch der alte Zwischenwert
+        return lay.minimumSize().width() - sum(self._cost(w) for w in self.optional if not w.isHidden())
+
+    def _cost(self, w: QWidget) -> int:
+        return max(w.minimumSizeHint().width(), w.minimumWidth()) + self.layout().spacing()
+
+    def minimumSizeHint(self):
+        if self.layout() is None:
+            return super().minimumSizeHint()
+        return QSize(self._base_width(), self.layout().minimumSize().height())
+
+    def fit(self):
+        if self.layout() is None:
+            return
+        need = self._base_width() + sum(self._cost(w) for w in self.optional)
+        for w in self.optional:
+            hide = need > self.width()
+            if hide:
+                need -= self._cost(w)
+            if w.isHidden() != hide:          # nur echte Änderungen, sonst entstünde eine Endlosschleife
+                w.setVisible(not hide)
+
+    def event(self, e):
+        r = super().event(e)
+        if e.type() in (QEvent.Resize, QEvent.LayoutRequest):   # auch wenn sich ein Text in der Leiste ändert
+            self.fit()
+        return r
+
+
 def file_chip(path: str, bg: str, fg: str) -> QLabel:
     """Blatt mit Dateityp (PDF, DOCX, JPG …) – bewusst keine Vorschau des Inhalts."""
     lab = QLabel(Path(path).suffix.lstrip(".").upper()[:4])
@@ -143,8 +182,10 @@ def file_chip(path: str, bg: str, fg: str) -> QLabel:
     return lab
 
 
-def _file_menu(parent, path: str, has_session: bool, remove, forget, pos):
+def _file_menu(parent, path: str, has_session: bool, remove, forget, pos, fresh=None):
     m = QMenu(parent)
+    if fresh:
+        m.addAction(theme.make_icon("refresh", 16), "Neu beginnen", lambda: fresh(path))
     m.addAction(theme.make_icon("close", 16), "Aus Liste entfernen", lambda: remove(path))
     if has_session:
         m.addAction(theme.make_icon("trash", 16), "Gemerkten Stand löschen", lambda: forget(path))
@@ -188,6 +229,7 @@ class DropZone(QFrame):
 class ContinueCard(QFrame):
     """Das zuletzt bearbeitete Dokument mit gemerktem Stand."""
     resumeRequested = Signal(str)
+    freshRequested = Signal(str)
     removeRequested = Signal(str)
     sessionRemove = Signal(str)
 
@@ -211,7 +253,15 @@ class ContinueCard(QFrame):
         self.btn.clicked.connect(lambda: self.resumeRequested.emit(self.path))
         self.row.addWidget(self.chip)
         self.row.addLayout(texts, 1)
-        self.row.addWidget(self.btn)
+        self.fresh_btn = QPushButton("Neu beginnen")
+        self.fresh_btn.setObjectName("Link")
+        self.fresh_btn.setToolTip("Dokument ohne den gemerkten Stand öffnen. Der Stand bleibt, bis Sie einen neuen merken.")
+        self.fresh_btn.clicked.connect(lambda: self.freshRequested.emit(self.path))
+        buttons = QVBoxLayout()
+        buttons.setSpacing(2)
+        buttons.addWidget(self.btn)
+        buttons.addWidget(self.fresh_btn, 0, Qt.AlignHCenter)
+        self.row.addLayout(buttons)
 
     def set_file(self, path: str, note: str):
         self.path = path
@@ -225,7 +275,8 @@ class ContinueCard(QFrame):
         self.setToolTip(path)
 
     def contextMenuEvent(self, e):
-        _file_menu(self, self.path, True, self.removeRequested.emit, self.sessionRemove.emit, e.globalPos())
+        _file_menu(self, self.path, True, self.removeRequested.emit, self.sessionRemove.emit, e.globalPos(),
+                   self.freshRequested.emit)
 
 
 class WelcomePage(QWidget):
@@ -234,6 +285,7 @@ class WelcomePage(QWidget):
     projectRequested = Signal()
     recentChosen = Signal(str)
     resumeRequested = Signal(str)
+    freshRequested = Signal(str)
     recentRemove = Signal(str)
     recentClear = Signal()
     sessionRemove = Signal(str)
@@ -293,6 +345,7 @@ class WelcomePage(QWidget):
         self.continue_label.setObjectName("Section")
         self.card = ContinueCard()
         self.card.resumeRequested.connect(self.resumeRequested)
+        self.card.freshRequested.connect(self.freshRequested)
         self.card.removeRequested.connect(self.recentRemove)
         self.card.sessionRemove.connect(self.sessionRemove)
         self.recent_label = QLabel("Zuletzt geöffnet")
@@ -465,7 +518,7 @@ class ProgressBanner(QFrame):
         self.setObjectName("Card")
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 8, 12, 8)
-        self.label = QLabel()
+        self.label = ElideLabel()
         self.bar = QProgressBar()
         self.bar.setFixedHeight(8)
         self.bar.setMinimumWidth(200)

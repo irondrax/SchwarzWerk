@@ -98,6 +98,8 @@ QFrame#Continue QLabel {{ color: #c3c7cd; background: transparent; }}
 QFrame#Continue QLabel#ContinueName {{ color: #ffffff; font-size: 12pt; font-weight: 600; }}
 QPushButton#Link {{ background: transparent; border: none; padding: 5px 4px; }}
 QPushButton#Link:hover, QPushButton#Link:focus {{ color: {ACCENT}; text-decoration: underline; }}
+QFrame#Continue QPushButton#Link {{ color: #c3c7cd; }}
+QFrame#Continue QPushButton#Link:hover, QFrame#Continue QPushButton#Link:focus {{ color: #ffffff; }}
 QListWidget#Recent {{ background: transparent; border: none; }}
 QListWidget#Recent::item {{ border-top: 1px solid {c['border']}; border-radius: 0; padding: 0; }}
 QLabel#DialogTitle {{ font-size: 15pt; font-weight: 700; }}

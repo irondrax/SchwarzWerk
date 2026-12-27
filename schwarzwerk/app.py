@@ -21,7 +21,7 @@ from . import __version__, detect, engine, pdf, session, theme, updater
 from .offline import block_network
 from .preview import PageView
 from .widgets import (
-    MANUAL_GROUP, FindingsTree, ProgressBanner, SettingsDialog, StepIndicator, ThumbList, WelcomePage, Wordmark,
+    MANUAL_GROUP, CompactBar, ElideLabel, FindingsTree, ProgressBanner, SettingsDialog, StepIndicator, ThumbList, WelcomePage, Wordmark,
     shortcuts_html,
 )
 
@@ -377,6 +377,7 @@ class MainWindow(QMainWindow):
         self._flat_text: tuple = (None, "")
         self.saver: Saver | None = None
         self._force_close = False
+        self._width_before = 0           # Fensterbreite vor dem Wechsel zur Arbeitsansicht
 
         self._build_header()
         self._build_workspace()
@@ -384,6 +385,7 @@ class MainWindow(QMainWindow):
         self.welcome.openRequested.connect(self.open_dialog)
         self.welcome.recentChosen.connect(self.load)
         self.welcome.resumeRequested.connect(self.resume_recent)
+        self.welcome.freshRequested.connect(lambda p: self.load(p, fresh=True))
         self.welcome.projectRequested.connect(self.open_project_dialog)
         self.welcome.recentRemove.connect(self._remove_recent)
         self.welcome.recentClear.connect(self._clear_recent)
@@ -392,6 +394,7 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(self.welcome)
         self.pages.addWidget(self.workspace)
         self.pages.currentChanged.connect(lambda _: self._header_mode())
+        self.pages.currentChanged.connect(lambda _: QTimer.singleShot(50, self._keep_on_screen))
 
         central = QWidget()
         lay = QVBoxLayout(central)
@@ -423,7 +426,7 @@ class MainWindow(QMainWindow):
         self.header_icon.setPixmap(theme.app_icon_pixmap(30))
         self.wordmark = Wordmark(20)
         self.steps = StepIndicator()
-        self.file_label = QLabel()
+        self.file_label = ElideLabel()   # lange Dateinamen dürfen das Fenster nicht verbreitern
         self.file_label.setProperty("muted", True)
         self.home_btn = tool("Startseite", "Zur Startseite – die aktuelle Bearbeitung wird beendet (Strg+H)",
                              self.go_home, icon="home")
@@ -486,6 +489,25 @@ class MainWindow(QMainWindow):
             b.style().unpolish(b)
             b.style().polish(b)
 
+    def _keep_on_screen(self):
+        """Die Arbeitsansicht braucht mehr Breite als die Startseite: Wächst das Fenster dadurch über den
+        Bildschirmrand, wird es zurückgeschoben."""
+        if self.isMaximized() or self.isFullScreen() or not self.isVisible():
+            return
+        # Beim ersten Anzeigen verlangt Qt kurz mehr Breite als nötig: nur so breit bleiben, wie es sein muss
+        # erst alle noch ausstehenden Layout-Berechnungen, dann gilt die tatsächliche Mindestbreite
+        QApplication.sendPostedEvents(None, QEvent.LayoutRequest.value)
+        self.layout().invalidate()
+        self.layout().activate()         # übernimmt die tatsächliche Mindestbreite
+        need = max(self._width_before, self.minimumSizeHint().width())
+        if self._width_before and self.width() > need:
+            self.resize(need, self.height())
+        self._width_before = 0
+        area, frame = self.screen().availableGeometry(), self.frameGeometry()
+        x = max(area.left(), min(frame.left(), area.right() + 1 - frame.width()))
+        if x != frame.left():
+            self.move(x, frame.top())
+
     def _build_workspace(self):
         # --- Ansicht ---
         self.view = PageView()
@@ -539,7 +561,8 @@ class MainWindow(QMainWindow):
         fit = tool("Breite", "An Fensterbreite anpassen (Strg+0)", self.view.fit_width)
         fit_page = tool("Seite", "Ganze Seite anzeigen (Strg+9)", self.view.fit_page)
 
-        self.view_bar = QWidget()
+        self.view_bar = CompactBar()
+        self.view_bar.optional = [fit_page, fit, self.page_label, self.zoom_label]
         self.view_bar.setObjectName("ViewBar")
         vb = QHBoxLayout(self.view_bar)
         vb.setContentsMargins(8, 6, 8, 6)
@@ -703,6 +726,11 @@ class MainWindow(QMainWindow):
             self._udlg._old.extend(old._old)
         self._udlg.restartRequested.connect(self._restart_after_update)
         self._udlg.open()
+
+    def threads_running(self) -> bool:
+        """Läuft noch ein Hintergrund-Thread, z. B. eine abgebrochene Update-Suche, die auf GitHub wartet?"""
+        dlg = getattr(self, "_udlg", None)
+        return any(w and w.isRunning() for w in [self.worker, *self._old_workers]) or bool(dlg and dlg.busy())
 
     def _restart_after_update(self):
         if not self._confirm_discard():         # offene Bearbeitung: Update wirkt dann beim nächsten Start
@@ -1134,7 +1162,8 @@ class MainWindow(QMainWindow):
                 return
         self.load(doc_path, resume=data)
 
-    def load(self, path: str, resume: dict | None = None):
+    def load(self, path: str, resume: dict | None = None, fresh: bool = False):
+        """resume: diesen Stand anwenden. fresh: einen gemerkten Stand ohne Rückfrage übergehen (er bleibt gemerkt)."""
         if path.lower().endswith(session.PROJECT_EXT):
             self._open_project(path)
             return
@@ -1150,7 +1179,7 @@ class MainWindow(QMainWindow):
             return
         if h is pdf and not self._ask_password(path):
             return
-        if resume is None:  # automatisch gemerkter Stand für dieses Dokument?
+        if resume is None and not fresh:  # automatisch gemerkter Stand für dieses Dokument?
             auto = session.load_auto(path)
             if auto and yes_no(self, "Weitermachen?",
                                f"Für „{Path(path).name}“ gibt es einen gemerkten Bearbeitungsstand\n"
@@ -1184,6 +1213,7 @@ class MainWindow(QMainWindow):
         self.mode_btn.setChecked(False)
         self.tree.clear()
         self.summary.clear()
+        self._width_before = self.width()
         self.pages.setCurrentWidget(self.workspace)
         self.file_label.setText(Path(path).name)
         self.setWindowTitle(f"{Path(path).name} – SchwärzWerk")
@@ -1761,7 +1791,12 @@ def main():
     win.show()
     if len(sys.argv) > 1:
         QTimer.singleShot(0, lambda: win.load(sys.argv[1]))
-    sys.exit(app.exec())
+    code = app.exec()
+    win.settings.sync()
+    if win.threads_running():
+        # closeEvent hat alles gespeichert und aufgeräumt. Qt bräche beim Abbau laufender Threads mit einem Absturz ab.
+        os._exit(code)
+    sys.exit(code)
 
 
 if __name__ == "__main__":

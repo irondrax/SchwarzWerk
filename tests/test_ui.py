@@ -758,3 +758,87 @@ def test_release_notes_from_changelog():
     spec.loader.exec_module(m)
     text = m.section((root / "CHANGELOG.md").read_text(encoding="utf-8"), __version__)
     assert text and "## " not in text
+
+
+# ------------------------------------------------------------------ 0.8.8
+def test_workspace_fits_small_screen(win):
+    """1920 Pixel bei 150 % sind nur 1280: Arbeitsansicht samt langem Dateinamen muss hineinpassen."""
+    win.file_label.setText("Ein wirklich sehr langer Dateiname " * 6 + ".pdf")
+    win.pages.setCurrentWidget(win.workspace)
+    win.show()
+    win.resize(1280, 700)
+    QApplication.processEvents()
+    assert win.width() <= 1280
+    optional = win.view_bar.optional
+    win.resize(win.minimumSizeHint().width(), 700)
+    QApplication.processEvents()
+    assert all(w.isHidden() for w in optional)        # wenig Platz: Verzichtbares weicht …
+    win.resize(2000, 700)
+    QApplication.processEvents()
+    assert not any(w.isHidden() for w in optional)    # … und kommt wieder
+
+
+def test_window_grows_only_as_needed_when_opening(app, tmp_path, monkeypatch):
+    from schwarzwerk import app as appmod
+    d = fitz.open()
+    d.new_page()
+    d.new_page().insert_text((50, 72), TEXT, fontsize=11)
+    path = tmp_path / ("Ein wirklich sehr langer Dateiname " * 3 + ".pdf")
+    d.save(path)
+    w = appmod.MainWindow()
+    w.opts["recent"] = False
+    w.resize(900, 600)
+    w.show()
+    QApplication.processEvents()
+    w.load(str(path))
+    _wait(lambda: w.doc is not None and not w.worker.isRunning(), 40)
+    _wait(lambda: w._width_before == 0)
+    assert w.width() <= 1280
+    w._force_close = True
+    w.close()
+
+
+def test_window_is_moved_back_on_screen(win):
+    win.show()
+    area = win.screen().availableGeometry()
+    win.resize(min(700, area.width()), 500)
+    win.move(area.right() - 200, 40)
+    win._keep_on_screen()
+    assert win.frameGeometry().left() == max(area.left(), area.right() + 1 - win.frameGeometry().width())
+
+
+def test_start_over_ignores_remembered_state_but_keeps_it(win, monkeypatch):
+    from schwarzwerk import app as appmod, session
+    path = win.path
+    win._mutate(lambda: win.term_colors.update({next(iter(win.findings)): "#123456"}))
+    win.remember_state()
+    monkeypatch.setattr(appmod, "yes_no", lambda *a, **k: pytest.fail("unnötige Rückfrage"))
+    win.welcome.card.set_file(path, "x")
+    win.welcome.card.fresh_btn.click()
+    _wait(lambda: win.doc is not None and not win.worker.isRunning(), 40)
+    assert not win.term_colors and session.load_auto(path)["state"]["term_colors"]
+
+
+def test_exit_during_abandoned_update_check(tmp_path):
+    """Regression: Qt brach mit „QThread: Destroyed while thread is still running“ ab."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    code = """
+import sys, time
+from PySide6.QtCore import QTimer
+from schwarzwerk import app as A, updater
+updater.check = lambda: time.sleep(30)
+class W(A.MainWindow):
+    def show(self):
+        super().show(); self.check_updates(); self._udlg.search()
+        QTimer.singleShot(200, self._udlg.reject); QTimer.singleShot(400, self.close)
+A.MainWindow = W
+sys.argv = ["x"]
+A.main()
+"""
+    root = str(Path(__file__).resolve().parents[1])
+    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "LOCALAPPDATA": str(tmp_path), "PYTHONPATH": root}
+    r = subprocess.run([sys.executable, "-c", code], cwd=root, env=env, capture_output=True, timeout=25)
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")[-500:]
