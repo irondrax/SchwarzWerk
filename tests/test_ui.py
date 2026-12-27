@@ -761,6 +761,14 @@ def test_release_notes_from_changelog():
 
 
 # ------------------------------------------------------------------ 0.8.8
+def _limit(w):
+    """Ohne Schriften (Windows ohne Bildschirm) sind Texte viel breiter: dort zählt nur die nötige Breite. Mit echten
+    Schriften misst tools/check_width.py."""
+    fm = w.save_btn.fontMetrics()
+    real = fm.horizontalAdvance("iiii") < fm.horizontalAdvance("WWWW")      # Platzhalter sind alle gleich breit
+    return 1280 if real else max(1280, w.minimumSizeHint().width())
+
+
 def test_workspace_fits_small_screen(win):
     """1920 Pixel bei 150 % sind nur 1280: Arbeitsansicht samt langem Dateinamen muss hineinpassen."""
     win.file_label.setText("Ein wirklich sehr langer Dateiname " * 6 + ".pdf")
@@ -768,12 +776,12 @@ def test_workspace_fits_small_screen(win):
     win.show()
     win.resize(1280, 700)
     QApplication.processEvents()
-    assert win.width() <= 1280
+    assert win.width() <= _limit(win)
     optional = win.view_bar.optional
     win.resize(win.minimumSizeHint().width(), 700)
     QApplication.processEvents()
     assert all(w.isHidden() for w in optional)        # wenig Platz: Verzichtbares weicht …
-    win.resize(2000, 700)
+    win.resize(4000, 700)
     QApplication.processEvents()
     assert not any(w.isHidden() for w in optional)    # … und kommt wieder
 
@@ -793,7 +801,7 @@ def test_window_grows_only_as_needed_when_opening(app, tmp_path, monkeypatch):
     w.load(str(path))
     _wait(lambda: w.doc is not None and not w.worker.isRunning(), 40)
     _wait(lambda: w._width_before == 0)
-    assert w.width() <= 1280
+    assert w.width() <= _limit(w)
     w._force_close = True
     w.close()
 

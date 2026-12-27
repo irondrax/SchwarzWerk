@@ -20,6 +20,9 @@ jobs:
       - name: Build
         shell: pwsh
         run: ./build_windows.ps1
+      - name: Fensterbreite mit echten Schriften
+        shell: pwsh
+        run: .\.venv\Scripts\python tools\check_width.py
       - name: Tests
         shell: pwsh
         run: |
